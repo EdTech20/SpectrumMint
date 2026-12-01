@@ -256,6 +256,7 @@ document.addEventListener('DOMContentLoaded', () => {
     COMPILER_FORM: 'spectrum_compiler_form_v2',
     COPY_TRADE_SORT: 'spectrum_copy_trade_sort',
     COPY_TRADE_SEARCH: 'spectrum_copy_trade_search',
+    COPY_TRADE_DEV_BUY: 'spectrum_copy_trade_dev_buy',
     ACTIVE_MODAL: 'spectrum_active_modal_v2',
     ACTIVE_CLONE: 'spectrum_active_clone_deploy',
     RAYDIUM_INPUTS: 'spectrum_raydium_inputs',
@@ -445,6 +446,11 @@ document.addEventListener('DOMContentLoaded', () => {
       if (savedSearch && ctSearchInput) {
         ctSearchInput.value = savedSearch;
       }
+      const savedDevBuy = localStorage.getItem(STORAGE_KEYS.COPY_TRADE_DEV_BUY);
+      if (savedDevBuy !== null && ctDevBuyInput) {
+        ctDevBuyInput.value = savedDevBuy;
+        syncCopyTradeDevBuyChips(savedDevBuy);
+      }
     } catch (e) {}
   }
 
@@ -456,6 +462,9 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!data || !data.pubKey) return;
 
       const provider = data.walletType === 'solflare' ? getSolflareProvider() : getPhantomProvider();
+      if (provider && provider.connect) {
+        provider.connect({ onlyIfTrusted: true }).catch(() => {});
+      }
       completeWalletConnection(data.walletName, data.avatarSvg, data.pubKey, data.balance, provider, true);
     } catch (e) {
       console.warn('restoreConnectedWallet error:', e);
@@ -473,6 +482,36 @@ document.addEventListener('DOMContentLoaded', () => {
   const ctRefreshBtn = document.getElementById('ctRefreshBtn');
   const ctCoinsCountLabel = document.getElementById('ctCoinsCountLabel');
   const ctTabBtns = document.querySelectorAll('.ct-tab-btn');
+  const ctDevBuyInput = document.getElementById('ctDevBuyInput');
+  const ctDevBuyChips = document.querySelectorAll('.ct-devbuy-chip');
+
+  function syncCopyTradeDevBuyChips(valStr) {
+    const num = parseFloat(valStr) || 0;
+    ctDevBuyChips.forEach(chip => {
+      const chipVal = parseFloat(chip.dataset.sol || '0');
+      chip.classList.toggle('active', Math.abs(chipVal - num) < 1e-6);
+    });
+  }
+
+  ctDevBuyChips.forEach(chip => {
+    chip.addEventListener('click', () => {
+      const val = chip.dataset.sol || '0';
+      if (ctDevBuyInput) ctDevBuyInput.value = val;
+      syncCopyTradeDevBuyChips(val);
+      try {
+        localStorage.setItem(STORAGE_KEYS.COPY_TRADE_DEV_BUY, val);
+      } catch (e) {}
+    });
+  });
+
+  if (ctDevBuyInput) {
+    ctDevBuyInput.addEventListener('input', () => {
+      syncCopyTradeDevBuyChips(ctDevBuyInput.value);
+      try {
+        localStorage.setItem(STORAGE_KEYS.COPY_TRADE_DEV_BUY, ctDevBuyInput.value);
+      } catch (e) {}
+    });
+  }
 
   let currentSort = 'last_trade_timestamp';
   let cachedCoins = [];
@@ -629,20 +668,50 @@ document.addEventListener('DOMContentLoaded', () => {
             candidates = [...combined.slice(rotateBy), ...combined.slice(0, rotateBy)];
           }
 
-          coins = candidates.slice(0, 30).map((t, idx) => ({
-            mint: t.tokenAddress,
-            name: (t.description ? t.description.slice(0, 20) : `Solana Token ${idx + 1}`),
-            symbol: t.tokenAddress.slice(0, 4).toUpperCase(),
-            description: t.description || 'Live Solana token on bonding curve with active decentralized trading.',
-            image_uri: resolveIpfsUrl(t.icon),
-            market_cap: parseFloat((Math.random() * 45 + 15).toFixed(2)),
-            usd_market_cap: Math.floor(Math.random() * 55000) + 4000,
-            reply_count: Math.floor(Math.random() * 35) + 5,
-            last_trade_timestamp: Date.now() - Math.floor(Math.random() * 90000),
-            twitter: t.links?.find(l => l.type === 'twitter' || l.url?.includes('x.com'))?.url || '',
-            telegram: t.links?.find(l => l.type === 'telegram' || l.url?.includes('t.me'))?.url || '',
-            website: t.links?.find(l => !l.type || l.type === 'website')?.url || t.url || ''
-          }));
+          const topProfiles = candidates.slice(0, 30);
+          const addressList = topProfiles.map(p => p.tokenAddress).join(',');
+          const pairsMap = new Map();
+          try {
+            const pairRes = await fetch(`https://api.dexscreener.com/latest/dex/tokens/${addressList}`);
+            if (pairRes.ok) {
+              const pairData = await pairRes.json();
+              if (Array.isArray(pairData.pairs)) {
+                pairData.pairs.forEach(pair => {
+                  if (pair.baseToken?.address && !pairsMap.has(pair.baseToken.address)) {
+                    pairsMap.set(pair.baseToken.address, pair);
+                  }
+                });
+              }
+            }
+          } catch (pairErr) {
+            console.warn('DexScreener pair resolution warning:', pairErr);
+          }
+
+          coins = topProfiles.map((t, idx) => {
+            const pair = pairsMap.get(t.tokenAddress);
+            const name = pair?.baseToken?.name || (t.description ? t.description.slice(0, 24) : `Solana Token ${idx + 1}`);
+            const symbol = pair?.baseToken?.symbol || t.tokenAddress.slice(0, 4).toUpperCase();
+            const usdMcap = pair?.marketCap || pair?.fdv || 0;
+            const solMcap = usdMcap > 0 ? Math.max(1.5, parseFloat((usdMcap / 155).toFixed(2))) : 28.5;
+            const buys = pair?.txns?.h24?.buys || 0;
+            const sells = pair?.txns?.h24?.sells || 0;
+
+            return {
+              mint: t.tokenAddress,
+              name: name.slice(0, 32),
+              symbol: symbol.slice(0, 10).toUpperCase(),
+              description: t.description || 'Live Solana token on bonding curve with active decentralized trading.',
+              image_uri: resolveIpfsUrl(t.icon),
+              market_cap: solMcap,
+              usd_market_cap: Math.round(usdMcap),
+              reply_count: buys + sells,
+              created_timestamp: pair?.pairCreatedAt || Date.now(),
+              last_trade_timestamp: pair?.pairCreatedAt || Date.now(),
+              twitter: t.links?.find(l => l.type === 'twitter' || l.url?.includes('x.com'))?.url || '',
+              telegram: t.links?.find(l => l.type === 'telegram' || l.url?.includes('t.me'))?.url || '',
+              website: t.links?.find(l => !l.type || l.type === 'website')?.url || t.url || ''
+            };
+          });
         }
       } catch (dsErr) {
         console.warn('DexScreener live feed fallback warning:', dsErr.message || dsErr);
@@ -674,7 +743,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (currentSort === 'market_cap') {
       list.sort((a, b) => (b.usd_market_cap || 0) - (a.usd_market_cap || 0));
     } else if (currentSort === 'created_timestamp') {
-      list.sort((a, b) => (b.last_trade_timestamp || 0) - (a.last_trade_timestamp || 0));
+      list.sort((a, b) => (b.created_timestamp || b.last_trade_timestamp || 0) - (a.created_timestamp || a.last_trade_timestamp || 0));
     } else if (currentSort === 'volume') {
       list.sort((a, b) => ((b.market_cap || 0) * (b.reply_count || 1)) - ((a.market_cap || 0) * (a.reply_count || 1)));
     } else {
@@ -814,6 +883,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const csTokenAddress = document.getElementById('csTokenAddress');
   const csCopyBtn = document.getElementById('csCopyBtn');
   const csCreateLiquidityBtn = document.getElementById('csCreateLiquidityBtn');
+  const csOpenDashboardBtn = document.getElementById('csOpenDashboardBtn');
   const csViewExplorerBtn = document.getElementById('csViewExplorerBtn');
   const csViewSolscanBtn = document.getElementById('csViewSolscanBtn');
   const csViewTxBtn = document.getElementById('csViewTxBtn');
@@ -876,6 +946,16 @@ document.addEventListener('DOMContentLoaded', () => {
     csCreateLiquidityBtn.addEventListener('click', () => {
       closeCloneSuccessModal();
       openRaydiumPoolModal(activeCloneDeploy);
+    });
+  }
+
+  // Direct shortcut from Modal 1 -> Token Profile Dashboard
+  if (csOpenDashboardBtn) {
+    csOpenDashboardBtn.addEventListener('click', () => {
+      closeCloneSuccessModal();
+      if (activeCloneDeploy) {
+        openTokenDashboardUI(activeCloneDeploy);
+      }
     });
   }
 
@@ -952,9 +1032,6 @@ document.addEventListener('DOMContentLoaded', () => {
         closeRaydiumPoolModal();
         showToast('💧 Initializing Raydium Liquidity Pool & depositing reserves...');
 
-        // Finalize state
-        activeCloneDeploy.devBuySol = poolData.devBuySol;
-
         setTimeout(() => {
           showToast(`✓ Raydium Pool Created! Taking you to Token Profile Dashboard...`);
           // Finally take them to Token Profile Dashboard!
@@ -987,13 +1064,27 @@ document.addEventListener('DOMContentLoaded', () => {
     if (coin.telegram && socialTelegramInput) socialTelegramInput.value = coin.telegram;
     if (coin.website && socialWebsiteInput) socialWebsiteInput.value = coin.website;
 
+    const cloneDevBuySol = Math.max(0, parseFloat(ctDevBuyInput ? ctDevBuyInput.value : '0') || 0);
+    if (moduleDevBuy && devBuyExpandable) {
+      moduleDevBuy.checked = cloneDevBuySol > 0;
+      devBuyExpandable.classList.toggle('expanded', cloneDevBuySol > 0);
+      if (cloneDevBuySol > 0 && devBuySolInput) {
+        devBuySolInput.value = String(cloneDevBuySol);
+      }
+    }
+
     updateSummaryAndFees();
     saveCompilerFormState();
 
-    // 2. Check wallet connection
+    // 2. Check wallet connection & real extension signer
     const provider = activeWalletProvider || getPhantomProvider() || getSolflareProvider();
     if (!isConnected || !currentUserPublicKey) {
       showToast('⚠️ Please connect your Phantom or Solflare wallet to authorize and deploy');
+      openWalletModal();
+      return;
+    }
+    if (!provider || !provider.signTransaction) {
+      showToast('⚠️ Real Phantom or Solflare wallet extension required to sign & deploy on-chain');
       openWalletModal();
       return;
     }
@@ -1006,7 +1097,7 @@ document.addEventListener('DOMContentLoaded', () => {
       imageSrc: coin.image_uri || '',
       metadataUri: coin.metadata_uri || '',
       mintAddress: '',
-      devBuySol: 0,
+      devBuySol: cloneDevBuySol,
       twitter: coin.twitter || '',
       telegram: coin.telegram || '',
       website: coin.website || '',
@@ -1039,29 +1130,24 @@ document.addEventListener('DOMContentLoaded', () => {
             ...(activeCloneDeploy.website ? { website: activeCloneDeploy.website } : {})
           };
 
-          try {
-            const jsonRes = await fetch('https://api.pinata.cloud/pinning/pinJSONToIPFS', {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${pinataJwt}`,
-                'Content-Type': 'application/json'
-              },
-              body: JSON.stringify({
-                pinataContent: metadataPayload,
-                pinataMetadata: { name: `${activeCloneDeploy.symbol}-metadata` }
-              })
-            });
+          const jsonRes = await fetch('https://api.pinata.cloud/pinning/pinJSONToIPFS', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${pinataJwt}`,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+              pinataContent: metadataPayload,
+              pinataMetadata: { name: `${activeCloneDeploy.symbol}-metadata` }
+            })
+          });
 
-            if (jsonRes.ok) {
-              const jsonData = await jsonRes.json();
-              metadataUri = `https://gateway.pinata.cloud/ipfs/${jsonData.IpfsHash}`;
-            } else {
-              metadataUri = activeCloneDeploy.metadataUri || `https://pump.fun/coin/${activeCloneDeploy.symbol.toLowerCase()}`;
-            }
-          } catch (e) {
-            console.warn('Pinata IPFS error, using fallback URI:', e);
-            metadataUri = activeCloneDeploy.metadataUri || `https://pump.fun/coin/${activeCloneDeploy.symbol.toLowerCase()}`;
+          if (!jsonRes.ok) {
+            const errText = await jsonRes.text();
+            throw new Error(`Pinata metadata upload failed (${jsonRes.status}): ${errText}`);
           }
+          const jsonData = await jsonRes.json();
+          metadataUri = `https://gateway.pinata.cloud/ipfs/${jsonData.IpfsHash}`;
         }
 
         // 2. Generate real mint keypair
@@ -1083,7 +1169,7 @@ document.addEventListener('DOMContentLoaded', () => {
           },
           mint: mintAddr,
           denominatedInSol: 'true',
-          amount: 0,
+          amount: activeCloneDeploy.devBuySol || 0,
           slippage: 10,
           priorityFee: 0.00005,
           pool: 'pump',
@@ -1137,6 +1223,9 @@ document.addEventListener('DOMContentLoaded', () => {
         console.log('[SpectrumMint] Clone deploy broadcast success! Signature:', signature);
 
         activeCloneDeploy.signature = signature;
+        setTimeout(() => {
+          if (currentUserPublicKey) updateLiveBalance(currentUserPublicKey);
+        }, 2500);
 
         // Save state to dashboard
         dashState.name = activeCloneDeploy.name;
@@ -1145,7 +1234,18 @@ document.addEventListener('DOMContentLoaded', () => {
         dashState.mintAddress = activeCloneDeploy.mintAddress;
         dashState.signature = activeCloneDeploy.signature;
         dashState.imageSrc = activeCloneDeploy.imageSrc;
+        dashState.devBuySol = activeCloneDeploy.devBuySol || 0;
+        dashState.devAllocationSold = false;
+        dashState.candles = [];
+        dashState.trades = [];
         saveDashState();
+
+        if (navTokenDashboardBtn) {
+          navTokenDashboardBtn.classList.remove('hidden');
+          if (navTokenDashboardLabel) {
+            navTokenDashboardLabel.textContent = `${dashState.symbol} Dashboard`;
+          }
+        }
 
         // Pop up Modal 1 (Token Created Successfully)
         openCloneSuccessModal(activeCloneDeploy);
@@ -2455,6 +2555,12 @@ document.addEventListener('DOMContentLoaded', () => {
   let realDataPollInterval = null;
   let candleInterval = null;
   let tradeInterval = null;
+  let tradeWs = null;
+  let tradeWsMint = '';
+  let wsFetchDebounce = null;
+  let isFetchingOnChainTrades = false;
+  const seenTradeSignatures = new Set();
+  let lastSolPriceUsd = 140;
 
   // DOM Elements for Token Profile Dashboard
   const pipelineModalCard = document.getElementById('pipelineModalCard');
@@ -2922,6 +3028,7 @@ document.addEventListener('DOMContentLoaded', () => {
     card.className = 'tp-trade-card';
 
     const makerShort = trade.maker.length > 10 ? `${trade.maker.slice(0, 4)}...${trade.maker.slice(-4)}` : trade.maker;
+    const txTarget = trade.signature || trade.tx;
 
     card.innerHTML = `
       <div class="tp-trade-top-row">
@@ -2935,12 +3042,12 @@ document.addEventListener('DOMContentLoaded', () => {
         </div>
         <div class="tp-trade-col">
           <span class="tp-trade-label">SWAPPED AMOUNT</span>
-          <span class="tp-trade-val">${trade.tokenAmt.toLocaleString()} ${dashState.symbol}</span>
+          <span class="tp-trade-val">${Number(trade.tokenAmt || 0).toLocaleString()} ${dashState.symbol}</span>
         </div>
       </div>
       <div class="tp-trade-footer-row">
         <span class="tp-trade-maker">Maker: ${makerShort}</span>
-        <a class="tp-trade-tx" href="https://solscan.io/tx/${trade.tx}" target="_blank">tx:${trade.tx} ↗</a>
+        <a class="tp-trade-tx" href="https://solscan.io/tx/${txTarget}" target="_blank">tx:${trade.tx} ↗</a>
       </div>
     `;
     return card;
@@ -2999,6 +3106,450 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  // ---- On-Chain Solana RPC + WebSocket Trade Stream ----
+  const WSOL_MINT = 'So11111111111111111111111111111111111111112';
+
+  function getDashboardRpcUrls() {
+    const urls = [];
+    const customRpc = (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_SOLANA_RPC_URL)
+      ? String(import.meta.env.VITE_SOLANA_RPC_URL).trim()
+      : '';
+    if (customRpc) urls.push(customRpc);
+    urls.push('https://solana-rpc.publicnode.com', '/api/solana-rpc');
+    return urls;
+  }
+
+  async function postDashboardRpc(payload) {
+    let lastErr = null;
+    for (const url of getDashboardRpcUrls()) {
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (!res.ok) {
+          throw new Error(`RPC HTTP ${res.status}`);
+        }
+        const json = await res.json();
+        if (Array.isArray(json)) return json;
+        if (json && json.error) throw new Error(json.error.message || 'RPC error');
+        return json;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw lastErr || new Error('All Solana RPC endpoints failed');
+  }
+
+  function getTimeframeBucketMs(tf) {
+    if (tf === '15s') return 15000;
+    if (tf === '1m') return 60000;
+    if (tf === '5m') return 300000;
+    return 5000;
+  }
+
+  function formatTradeClock(ms) {
+    try {
+      return new Date(ms).toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    } catch (e) {
+      return 'Live';
+    }
+  }
+
+  function mergeTradeIntoCandles(priceSol, volSol, ts) {
+    if (!priceSol || !Number.isFinite(priceSol) || priceSol <= 0) return;
+    const bucketMs = getTimeframeBucketMs(dashState.timeframe);
+    const bucketTs = Math.floor(ts / bucketMs) * bucketMs;
+    const candles = dashState.candles || (dashState.candles = []);
+    const last = candles.length > 0 ? candles[candles.length - 1] : null;
+    const lastBucketTs = last ? Math.floor(last.ts / bucketMs) * bucketMs : null;
+
+    if (last && lastBucketTs === bucketTs) {
+      last.h = Math.max(last.h, priceSol);
+      last.l = Math.min(last.l, priceSol);
+      last.c = priceSol;
+      last.vol = (last.vol || 0) + (volSol || 0);
+    } else {
+      const open = last ? last.c : priceSol;
+      candles.push({
+        o: open,
+        h: Math.max(open, priceSol),
+        l: Math.min(open, priceSol),
+        c: priceSol,
+        vol: volSol || 0,
+        ts
+      });
+      if (candles.length > 150) {
+        candles.shift();
+      }
+    }
+  }
+
+  function extractTokenUiAmount(entry) {
+    if (!entry || !entry.uiTokenAmount) return 0;
+    if (entry.uiTokenAmount.uiAmount !== null && entry.uiTokenAmount.uiAmount !== undefined) {
+      return Number(entry.uiTokenAmount.uiAmount) || 0;
+    }
+    return Number(entry.uiTokenAmount.uiAmountString || 0) || 0;
+  }
+
+  function parseMintTradeFromTx(txData, mintAddress, signature) {
+    if (!txData || !txData.meta || txData.meta.err !== null) return null;
+
+    const msgKeys = txData.transaction?.message?.accountKeys || [];
+    const loadedW = txData.meta.loadedAddresses?.writable || [];
+    const loadedR = txData.meta.loadedAddresses?.readonly || [];
+    const allKeys = [
+      ...msgKeys.map(k => (typeof k === 'string' ? k : k.pubkey)),
+      ...loadedW,
+      ...loadedR
+    ];
+    const signers = new Set(
+      msgKeys
+        .filter(k => typeof k === 'object' && k && k.signer && k.pubkey)
+        .map(k => k.pubkey)
+    );
+    const feePayer = allKeys[0] || '';
+    if (feePayer) signers.add(feePayer);
+
+    const preBalances = txData.meta.preBalances || [];
+    const postBalances = txData.meta.postBalances || [];
+    const preTokens = txData.meta.preTokenBalances || [];
+    const postTokens = txData.meta.postTokenBalances || [];
+
+    const preMintEntries = preTokens.filter(b => b.mint === mintAddress);
+    const postMintEntries = postTokens.filter(b => b.mint === mintAddress);
+    if (postMintEntries.length === 0 && preMintEntries.length === 0) return null;
+
+    // Aggregate target mint token delta by accountIndex, then by owner
+    const byAccount = new Map();
+    for (const b of preMintEntries) {
+      byAccount.set(b.accountIndex, { owner: b.owner, pre: extractTokenUiAmount(b), post: 0, hadPre: true });
+    }
+    for (const b of postMintEntries) {
+      const prev = byAccount.get(b.accountIndex) || { owner: b.owner, pre: 0, post: 0, hadPre: false };
+      prev.owner = prev.owner || b.owner;
+      prev.post = extractTokenUiAmount(b);
+      byAccount.set(b.accountIndex, prev);
+    }
+
+    const deltaByOwner = new Map();
+    const newAtaOwners = new Set();
+    for (const item of byAccount.values()) {
+      if (!item.owner) continue;
+      const d = item.post - item.pre;
+      if (Math.abs(d) > 1e-9) {
+        deltaByOwner.set(item.owner, (deltaByOwner.get(item.owner) || 0) + d);
+      }
+      if (!item.hadPre && item.post > 0) {
+        newAtaOwners.add(item.owner);
+      }
+    }
+
+    if (deltaByOwner.size === 0) return null;
+
+    const isMintCreation = preMintEntries.length === 0;
+    // Pure token creation (only 1 owner received initial supply, no signer/user trade)
+    if (isMintCreation && deltaByOwner.size === 1) {
+      return null;
+    }
+
+    // Identify trader owner vs pool/bonding curve owner
+    let traderOwner = '';
+    for (const owner of deltaByOwner.keys()) {
+      if (signers.has(owner)) {
+        traderOwner = owner;
+        break;
+      }
+    }
+
+    if (!traderOwner) {
+      const logs = txData.meta.logMessages || [];
+      const hasBuyLog = logs.some(l => l.includes('Instruction: Buy'));
+      const hasSellLog = logs.some(l => l.includes('Instruction: Sell'));
+      const entries = [...deltaByOwner.entries()];
+      if (hasBuyLog) {
+        const pos = entries.find(([, d]) => d > 0);
+        if (pos) traderOwner = pos[0];
+      } else if (hasSellLog) {
+        const neg = entries.find(([, d]) => d < 0);
+        if (neg) traderOwner = neg[0];
+      }
+      if (!traderOwner && entries.length >= 2) {
+        // Pick owner with smaller post token balance (pool holds majority of supply)
+        entries.sort((a, b) => Math.abs(a[1]) - Math.abs(b[1]));
+        traderOwner = entries[0][0];
+      }
+    }
+
+    if (!traderOwner) return null;
+    const traderTokenDelta = deltaByOwner.get(traderOwner) || 0;
+    if (Math.abs(traderTokenDelta) <= 1e-9) return null;
+
+    const isBuy = traderTokenDelta > 0;
+    const tokenAmount = Math.abs(traderTokenDelta);
+
+    // Find counterparty (pool / bonding curve) with opposite token delta
+    let counterpartyOwner = '';
+    for (const [owner, d] of deltaByOwner.entries()) {
+      if (owner !== traderOwner && ((isBuy && d < 0) || (!isBuy && d > 0))) {
+        counterpartyOwner = owner;
+        break;
+      }
+    }
+
+    // Compute WSOL deltas by owner
+    const wsolByAccount = new Map();
+    for (const b of preTokens) {
+      if (b.mint === WSOL_MINT) {
+        wsolByAccount.set(b.accountIndex, { owner: b.owner, pre: extractTokenUiAmount(b), post: 0 });
+      }
+    }
+    for (const b of postTokens) {
+      if (b.mint === WSOL_MINT) {
+        const prev = wsolByAccount.get(b.accountIndex) || { owner: b.owner, pre: 0, post: 0 };
+        prev.owner = prev.owner || b.owner;
+        prev.post = extractTokenUiAmount(b);
+        wsolByAccount.set(b.accountIndex, prev);
+      }
+    }
+    const wsolDeltaByOwner = new Map();
+    for (const item of wsolByAccount.values()) {
+      if (!item.owner) continue;
+      const d = item.post - item.pre;
+      if (Math.abs(d) > 1e-9) {
+        wsolDeltaByOwner.set(item.owner, (wsolDeltaByOwner.get(item.owner) || 0) + d);
+      }
+    }
+
+    const getNativeSolDelta = (pubkey) => {
+      const idx = allKeys.indexOf(pubkey);
+      if (idx < 0 || idx >= preBalances.length || idx >= postBalances.length) return 0;
+      const feeLamports = idx === 0 ? (txData.meta.fee || 0) : 0;
+      return ((postBalances[idx] - preBalances[idx]) + feeLamports) / 1e9;
+    };
+
+    let solAmount = 0;
+
+    // 1. Prefer counterparty pool/curve SOL or WSOL delta on normal swaps
+    if (!isMintCreation && counterpartyOwner) {
+      const poolWsol = Math.abs(wsolDeltaByOwner.get(counterpartyOwner) || 0);
+      const poolNative = Math.abs(getNativeSolDelta(counterpartyOwner));
+      if (poolWsol > 0.000001) {
+        solAmount = poolWsol;
+      } else if (poolNative > 0.000001) {
+        solAmount = poolNative;
+      }
+    }
+
+    // 2. Fallback to trader native SOL + WSOL delta
+    if (solAmount <= 0) {
+      const traderNative = getNativeSolDelta(traderOwner !== feePayer && !signers.has(traderOwner) ? feePayer : traderOwner);
+      const traderWsol = wsolDeltaByOwner.get(traderOwner) || wsolDeltaByOwner.get(feePayer) || 0;
+      let net = Math.abs(traderNative + traderWsol);
+      // Adjust for newly created ATA rent (~0.00203928 SOL) on buys when native SOL paid rent
+      if (isBuy && newAtaOwners.has(traderOwner) && Math.abs(traderNative) > 0.0021 && traderWsol === 0) {
+        net = Math.max(0, net - 0.00203928);
+      }
+      solAmount = net;
+    }
+
+    if (!solAmount || !Number.isFinite(solAmount) || solAmount <= 0) return null;
+
+    const priceSol = solAmount / tokenAmount;
+    const ts = txData.blockTime ? txData.blockTime * 1000 : Date.now();
+
+    return {
+      type: isBuy ? 'BUY' : 'SELL',
+      solAmt: solAmount < 0.001 ? solAmount.toFixed(6) : solAmount.toFixed(4),
+      solAmountNum: solAmount,
+      tokenAmt: Math.round(tokenAmount),
+      tokenAmountNum: tokenAmount,
+      priceSol,
+      maker: traderOwner,
+      tx: signature.slice(0, 8),
+      signature,
+      timestamp: ts,
+      time: formatTradeClock(ts)
+    };
+  }
+
+  async function fetchOnChainTrades(mintAddress) {
+    if (!mintAddress || isFetchingOnChainTrades) return;
+    isFetchingOnChainTrades = true;
+
+    try {
+      // Seed seen signatures from already-recorded trades
+      for (const t of (dashState.trades || [])) {
+        if (t && t.signature) seenTradeSignatures.add(t.signature);
+      }
+
+      const sigResp = await postDashboardRpc({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'getSignaturesForAddress',
+        params: [mintAddress, { limit: 20, commitment: 'confirmed' }]
+      });
+
+      const sigList = Array.isArray(sigResp?.result) ? sigResp.result : [];
+      const newSigs = sigList
+        .filter(item => item && item.signature && item.err === null && !seenTradeSignatures.has(item.signature))
+        .map(item => item.signature)
+        .slice(0, 15);
+
+      if (newSigs.length === 0) return;
+
+      // Fetch parsed transactions in small batches of 5 (fallback to single requests if needed)
+      const txResults = [];
+      for (let i = 0; i < newSigs.length; i += 5) {
+        const chunk = newSigs.slice(i, i + 5);
+        try {
+          const batchPayload = chunk.map((sig, idx) => ({
+            jsonrpc: '2.0',
+            id: idx + 1,
+            method: 'getTransaction',
+            params: [sig, { encoding: 'jsonParsed', commitment: 'confirmed', maxSupportedTransactionVersion: 0 }]
+          }));
+          const batchRes = await postDashboardRpc(batchPayload);
+          if (Array.isArray(batchRes)) {
+            batchRes.forEach((item, idx) => {
+              txResults.push({ signature: chunk[idx], txData: item?.result || null });
+            });
+          } else {
+            throw new Error('Non-array batch response');
+          }
+        } catch (batchErr) {
+          for (const sig of chunk) {
+            try {
+              const singleRes = await postDashboardRpc({
+                jsonrpc: '2.0',
+                id: 1,
+                method: 'getTransaction',
+                params: [sig, { encoding: 'jsonParsed', commitment: 'confirmed', maxSupportedTransactionVersion: 0 }]
+              });
+              txResults.push({ signature: sig, txData: singleRes?.result || null });
+            } catch (singleErr) {
+              console.warn('Single getTransaction warning:', singleErr);
+            }
+          }
+        }
+      }
+
+      const parsedTrades = [];
+      for (const { signature, txData } of txResults) {
+        if (txData) {
+          seenTradeSignatures.add(signature);
+          const trade = parseMintTradeFromTx(txData, mintAddress, signature);
+          if (trade) parsedTrades.push(trade);
+        }
+      }
+
+      if (parsedTrades.length === 0) return;
+
+      // Process oldest-to-newest so candlesticks and trade ledger stay in exact chronological order
+      parsedTrades.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+
+      let addedCount = 0;
+      const existingSigs = new Set((dashState.trades || []).map(t => t.signature).filter(Boolean));
+      const solUsd = lastSolPriceUsd > 0 ? lastSolPriceUsd : 140;
+
+      for (const trade of parsedTrades) {
+        if (existingSigs.has(trade.signature)) continue;
+        existingSigs.add(trade.signature);
+        addedCount++;
+
+        dashState.trades.unshift({
+          type: trade.type,
+          solAmt: trade.solAmt,
+          tokenAmt: trade.tokenAmt,
+          maker: trade.maker,
+          tx: trade.tx,
+          signature: trade.signature,
+          timestamp: trade.timestamp,
+          time: trade.time
+        });
+
+        dashState.priceSol = trade.priceSol;
+        dashState.priceUsd = trade.priceSol * solUsd;
+        dashState.mcapUsd = trade.priceSol * 1e9 * solUsd;
+        dashState.mcapSol = dashState.mcapUsd / solUsd;
+        dashState.volumeSol = (dashState.volumeSol || 0) + trade.solAmountNum;
+        dashState.volumeUsd = dashState.volumeSol * solUsd;
+
+        mergeTradeIntoCandles(trade.priceSol, trade.solAmountNum, trade.timestamp);
+      }
+
+      if (dashState.trades.length > 60) {
+        dashState.trades = dashState.trades.slice(0, 60);
+      }
+
+      if (addedCount > 0) {
+        const buysCount = dashState.trades.filter(t => t.type === 'BUY').length;
+        const sellsCount = dashState.trades.filter(t => t.type === 'SELL').length;
+        if (tpChartSubLine) {
+          tpChartSubLine.textContent = `${dashState.symbol}/SOL · ${dashState.trades.length} Live On-Chain Trades (${buysCount}B / ${sellsCount}S)`;
+        }
+
+        updateMetricsUI();
+        rebuildLedgerDOM();
+        drawCandlestickChart();
+        saveDashState();
+      }
+    } catch (err) {
+      console.warn('On-chain trade fetch warning:', err);
+    } finally {
+      isFetchingOnChainTrades = false;
+    }
+  }
+
+  function applyInitialDashboardFallback() {
+    dashState.liquiditySol = 0;
+    dashState.liquidityUsd = 0;
+
+    if (dashState.devBuySol > 0 && !dashState.devAllocationSold) {
+      if (!dashState.candles || dashState.candles.length <= 1) {
+        const series = ensureDevBuySeries(dashState.devBuySol);
+        dashState.candles = series.candles;
+        dashState.priceSol = series.priceSol;
+        dashState.priceUsd = series.priceUsd;
+        dashState.mcapUsd = series.mcapUsd;
+        dashState.mcapSol = series.mcapSol;
+      }
+      dashState.volumeSol = dashState.devBuySol;
+      dashState.volumeUsd = dashState.devBuySol * lastSolPriceUsd;
+
+      if (!dashState.trades || dashState.trades.length === 0) {
+        dashState.trades = [{
+          type: 'BUY',
+          solAmt: dashState.devBuySol < 0.001 ? dashState.devBuySol.toFixed(6) : dashState.devBuySol.toFixed(4),
+          tokenAmt: Math.round(dashState.devBuySol * (1 / 0.000000028)),
+          maker: currentUserPublicKey ? `${currentUserPublicKey.slice(0, 4)}...${currentUserPublicKey.slice(-4)}` : 'Dev Allocation',
+          tx: dashState.signature ? dashState.signature.slice(0, 8) : generateShortTx(),
+          signature: dashState.signature || '',
+          time: 'Launch'
+        }];
+      }
+
+      if (tpChartSubLine) {
+        tpChartSubLine.textContent = `${dashState.symbol}/SOL · Live on Pump.fun Bonding Curve · 1 Dev Buy Recorded`;
+      }
+    } else if ((!dashState.trades || dashState.trades.length === 0) && (!dashState.candles || dashState.candles.length === 0)) {
+      dashState.priceSol = 0.000000028;
+      dashState.priceUsd = 0.00000392;
+      dashState.mcapUsd = 2910;
+      dashState.mcapSol = 28.5;
+      dashState.volumeSol = 0;
+      dashState.volumeUsd = 0;
+      dashState.candles = [];
+      dashState.trades = [];
+
+      if (tpChartSubLine) {
+        tpChartSubLine.textContent = `${dashState.symbol}/SOL · Live on Pump.fun Bonding Curve · 0 Market Trades`;
+      }
+    }
+  }
+
   // ---- Real-time DexScreener & On-chain Token Synchronization ----
   async function syncRealTokenData(mintAddress) {
     if (!mintAddress) return;
@@ -3019,121 +3570,36 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (totalTxns > 0 || volumeUsd > 0) {
           // Token has genuine market trades on Solana / Pump.fun!
-          dashState.priceNative = parseFloat(pair.priceNative || '0.000000028');
-          dashState.priceSol = dashState.priceNative > 0 ? dashState.priceNative : 0.000000028;
-          dashState.priceUsd = parseFloat(pair.priceUsd || '0.00000392');
-          dashState.mcapUsd = pair.marketCap || pair.fdv || (dashState.priceSol * 1e9 * 140);
-          dashState.mcapSol = dashState.mcapUsd / 140;
-          dashState.volumeUsd = volumeUsd;
-          dashState.volumeSol = volumeUsd > 0 ? (volumeUsd / 140) : 0;
+          const parsedNative = parseFloat(pair.priceNative || '0.000000028');
+          const parsedUsd = parseFloat(pair.priceUsd || '0.00000392');
+          if (parsedNative > 0 && parsedUsd > 0) {
+            lastSolPriceUsd = parsedUsd / parsedNative;
+          }
+          const solUsd = lastSolPriceUsd > 0 ? lastSolPriceUsd : 140;
+
+          dashState.priceNative = parsedNative;
+          dashState.priceSol = parsedNative > 0 ? parsedNative : 0.000000028;
+          dashState.priceUsd = parsedUsd;
+          dashState.mcapUsd = pair.marketCap || pair.fdv || (dashState.priceSol * 1e9 * solUsd);
+          dashState.mcapSol = dashState.mcapUsd / solUsd;
+          dashState.volumeUsd = Math.max(volumeUsd, dashState.volumeUsd || 0);
+          dashState.volumeSol = dashState.volumeUsd > 0 ? (dashState.volumeUsd / solUsd) : 0;
           dashState.liquidityUsd = parseFloat(pair.liquidity?.usd || 0);
           dashState.liquiditySol = parseFloat(pair.liquidity?.quote || 0);
 
           if (tpChartSubLine) {
-            tpChartSubLine.textContent = `${dashState.symbol}/SOL · ${totalTxns} Trades on Pump.fun (${buys}B / ${sells}S)`;
+            tpChartSubLine.textContent = `${dashState.symbol}/SOL · ${Math.max(totalTxns, dashState.trades.length)} Trades on Pump.fun (${buys}B / ${sells}S)`;
           }
 
-          if (dashState.candles.length === 0) {
-            dashState.candles.push({
-              o: dashState.priceSol,
-              h: dashState.priceSol * 1.002,
-              l: dashState.priceSol * 0.998,
-              c: dashState.priceSol,
-              vol: dashState.volumeSol,
-              ts: Date.now()
-            });
+          const lastCandle = dashState.candles.length > 0 ? dashState.candles[dashState.candles.length - 1] : null;
+          if (!lastCandle || Math.abs(lastCandle.c - dashState.priceSol) / dashState.priceSol > 0.0001) {
+            mergeTradeIntoCandles(dashState.priceSol, 0, Date.now());
           }
         } else {
-          // Zero market trades on DexScreener & Pump.fun (Fresh token on bonding curve)
-          dashState.liquiditySol = 0;
-          dashState.liquidityUsd = 0;
-
-          if (dashState.devBuySol > 0 && !dashState.devAllocationSold) {
-            if (!dashState.candles || dashState.candles.length <= 1) {
-              const series = ensureDevBuySeries(dashState.devBuySol);
-              dashState.candles = series.candles;
-              dashState.priceSol = series.priceSol;
-              dashState.priceUsd = series.priceUsd;
-              dashState.mcapUsd = series.mcapUsd;
-              dashState.mcapSol = series.mcapSol;
-            }
-            dashState.volumeSol = dashState.devBuySol;
-            dashState.volumeUsd = dashState.devBuySol * 140;
-
-            if (!dashState.trades || dashState.trades.length === 0) {
-              dashState.trades = [{
-                type: 'BUY',
-                solAmt: dashState.devBuySol < 0.001 ? dashState.devBuySol.toFixed(6) : dashState.devBuySol.toFixed(4),
-                tokenAmt: Math.round(dashState.devBuySol * (1 / 0.000000028)),
-                maker: currentUserPublicKey ? `${currentUserPublicKey.slice(0, 4)}...${currentUserPublicKey.slice(-4)}` : 'Dev Allocation',
-                tx: dashState.signature ? dashState.signature.slice(0, 8) : generateShortTx(),
-                time: 'Launch'
-              }];
-            }
-
-            if (tpChartSubLine) {
-              tpChartSubLine.textContent = `${dashState.symbol}/SOL · Live on Pump.fun Bonding Curve · 1 Dev Buy Recorded`;
-            }
-          } else if (!dashState.candles || dashState.candles.length === 0) {
-            dashState.priceSol = 0.000000028;
-            dashState.priceUsd = 0.00000392;
-            dashState.mcapUsd = 2910;
-            dashState.mcapSol = 28.5;
-            dashState.volumeSol = 0;
-            dashState.volumeUsd = 0;
-            dashState.candles = [];
-            dashState.trades = [];
-
-            if (tpChartSubLine) {
-              tpChartSubLine.textContent = `${dashState.symbol}/SOL · Live on Pump.fun Bonding Curve · 0 Market Trades`;
-            }
-          }
+          applyInitialDashboardFallback();
         }
       } else {
-        // Not yet indexed by DexScreener (Freshly deployed token)
-        dashState.liquiditySol = 0;
-        dashState.liquidityUsd = 0;
-
-        if (dashState.devBuySol > 0 && !dashState.devAllocationSold) {
-          if (!dashState.candles || dashState.candles.length <= 1) {
-            const series = ensureDevBuySeries(dashState.devBuySol);
-            dashState.candles = series.candles;
-            dashState.priceSol = series.priceSol;
-            dashState.priceUsd = series.priceUsd;
-            dashState.mcapUsd = series.mcapUsd;
-            dashState.mcapSol = series.mcapSol;
-          }
-          dashState.volumeSol = dashState.devBuySol;
-          dashState.volumeUsd = dashState.devBuySol * 140;
-
-          if (!dashState.trades || dashState.trades.length === 0) {
-            dashState.trades = [{
-              type: 'BUY',
-              solAmt: dashState.devBuySol < 0.001 ? dashState.devBuySol.toFixed(6) : dashState.devBuySol.toFixed(4),
-              tokenAmt: Math.round(dashState.devBuySol * (1 / 0.000000028)),
-              maker: currentUserPublicKey ? `${currentUserPublicKey.slice(0, 4)}...${currentUserPublicKey.slice(-4)}` : 'Dev Allocation',
-              tx: dashState.signature ? dashState.signature.slice(0, 8) : generateShortTx(),
-              time: 'Launch'
-            }];
-          }
-
-          if (tpChartSubLine) {
-            tpChartSubLine.textContent = `${dashState.symbol}/SOL · Live on Pump.fun Bonding Curve · 1 Dev Buy Recorded`;
-          }
-        } else if (!dashState.candles || dashState.candles.length === 0) {
-          dashState.priceSol = 0.000000028;
-          dashState.priceUsd = 0.00000392;
-          dashState.mcapUsd = 2910;
-          dashState.mcapSol = 28.5;
-          dashState.volumeSol = 0;
-          dashState.volumeUsd = 0;
-          dashState.candles = [];
-          dashState.trades = [];
-
-          if (tpChartSubLine) {
-            tpChartSubLine.textContent = `${dashState.symbol}/SOL · Live on Pump.fun Bonding Curve · 0 Market Trades`;
-          }
-        }
+        applyInitialDashboardFallback();
       }
 
       updateMetricsUI();
@@ -3146,15 +3612,66 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  // ---- Real-time Token Activity Poller (No Fake Moving Candles) ----
+  function startOnChainLogSocket(mintAddress) {
+    if (!mintAddress || typeof WebSocket === 'undefined') return;
+    if (tradeWs && tradeWsMint === mintAddress && tradeWs.readyState <= WebSocket.OPEN) return;
+
+    if (tradeWs) {
+      try { tradeWs.close(); } catch (e) {}
+      tradeWs = null;
+    }
+
+    try {
+      tradeWsMint = mintAddress;
+      const ws = new WebSocket('wss://solana-rpc.publicnode.com');
+      tradeWs = ws;
+
+      ws.onopen = () => {
+        if (tradeWs !== ws) return;
+        ws.send(JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'logsSubscribe',
+          params: [{ mentions: [mintAddress] }, { commitment: 'confirmed' }]
+        }));
+      };
+
+      ws.onmessage = (event) => {
+        if (dashState.isPaused || tradeWs !== ws) return;
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg.method === 'logsNotification' && msg.params?.result?.value?.err === null) {
+            if (wsFetchDebounce) clearTimeout(wsFetchDebounce);
+            wsFetchDebounce = setTimeout(() => {
+              fetchOnChainTrades(mintAddress);
+            }, 450);
+          }
+        } catch (e) {}
+      };
+
+      ws.onerror = () => {};
+      ws.onclose = () => {
+        if (tradeWs === ws) {
+          tradeWs = null;
+          tradeWsMint = '';
+        }
+      };
+    } catch (e) {
+      console.warn('Solana WebSocket setup warning:', e);
+    }
+  }
+
+  // ---- Real-time Token Activity Poller (On-Chain WebSocket + RPC + DexScreener) ----
   function startLiveSim() {
     stopLiveSim();
 
-    // Do NOT generate fake random trades or fake candle ticks!
-    // Instead, poll real DexScreener data every 15 seconds
     if (dashState.mintAddress) {
+      fetchOnChainTrades(dashState.mintAddress);
+      startOnChainLogSocket(dashState.mintAddress);
+
       realDataPollInterval = setInterval(() => {
         if (!dashState.isPaused) {
+          fetchOnChainTrades(dashState.mintAddress);
           syncRealTokenData(dashState.mintAddress);
         }
       }, 15000);
@@ -3174,11 +3691,26 @@ document.addEventListener('DOMContentLoaded', () => {
       clearInterval(realDataPollInterval);
       realDataPollInterval = null;
     }
+    if (wsFetchDebounce) {
+      clearTimeout(wsFetchDebounce);
+      wsFetchDebounce = null;
+    }
+    if (tradeWs) {
+      try { tradeWs.close(); } catch (e) {}
+      tradeWs = null;
+      tradeWsMint = '';
+    }
   }
 
   // ---- Open Token Profile Dashboard ----
   function openTokenDashboardUI(deployData) {
     stopLiveSim();
+
+    const isReopeningSameState = deployData === dashState;
+    const isNewMint = deployData.mintAddress && deployData.mintAddress !== dashState.mintAddress;
+    if (isNewMint) {
+      seenTradeSignatures.clear();
+    }
 
     // Populate State
     dashState.name = deployData.name || 'PURPS';
@@ -3192,35 +3724,43 @@ document.addEventListener('DOMContentLoaded', () => {
       dashState.imageSrc = deployData.imageSrc;
     }
 
-    // Default to real Pump.fun initial metrics
-    dashState.priceSol = 0.000000028;
-    dashState.priceUsd = 0.00000392;
-    dashState.mcapUsd = 2910;
-    dashState.mcapSol = 28.5;
-    dashState.volumeSol = dashState.devBuySol || 0;
-    dashState.volumeUsd = (dashState.devBuySol || 0) * 140;
-    dashState.liquidityUsd = 0;
+    if (!isReopeningSameState) {
+      // Default to real Pump.fun initial metrics
+      dashState.priceSol = 0.000000028;
+      dashState.priceUsd = 0.00000392;
+      dashState.mcapUsd = 2910;
+      dashState.mcapSol = 28.5;
+      dashState.volumeSol = dashState.devBuySol || 0;
+      dashState.volumeUsd = (dashState.devBuySol || 0) * lastSolPriceUsd;
+      dashState.liquidityUsd = 0;
+      dashState.devAllocationSold = false;
 
-    const baseOpen = 0.000000028;
-    if (dashState.devBuySol > 0) {
-      const devSeries = ensureDevBuySeries(dashState.devBuySol);
-      dashState.priceSol = devSeries.priceSol;
-      dashState.priceUsd = devSeries.priceUsd;
-      dashState.mcapUsd = devSeries.mcapUsd;
-      dashState.mcapSol = devSeries.mcapSol;
-      dashState.candles = devSeries.candles;
+      const baseOpen = 0.000000028;
+      if (dashState.devBuySol > 0) {
+        const devSeries = ensureDevBuySeries(dashState.devBuySol);
+        dashState.priceSol = devSeries.priceSol;
+        dashState.priceUsd = devSeries.priceUsd;
+        dashState.mcapUsd = devSeries.mcapUsd;
+        dashState.mcapSol = devSeries.mcapSol;
+        dashState.candles = devSeries.candles;
 
-      dashState.trades = [{
-        type: 'BUY',
-        solAmt: dashState.devBuySol < 0.001 ? dashState.devBuySol.toFixed(6) : dashState.devBuySol.toFixed(4),
-        tokenAmt: Math.round(dashState.devBuySol * (1 / baseOpen)),
-        maker: currentUserPublicKey ? `${currentUserPublicKey.slice(0, 4)}...${currentUserPublicKey.slice(-4)}` : 'Dev Allocation',
-        tx: dashState.signature ? dashState.signature.slice(0, 8) : generateShortTx(),
-        time: 'Launch'
-      }];
-    } else {
-      dashState.candles = [];
-      dashState.trades = [];
+        dashState.trades = [{
+          type: 'BUY',
+          solAmt: dashState.devBuySol < 0.001 ? dashState.devBuySol.toFixed(6) : dashState.devBuySol.toFixed(4),
+          tokenAmt: Math.round(dashState.devBuySol * (1 / baseOpen)),
+          maker: currentUserPublicKey ? `${currentUserPublicKey.slice(0, 4)}...${currentUserPublicKey.slice(-4)}` : 'Dev Allocation',
+          tx: dashState.signature ? dashState.signature.slice(0, 8) : generateShortTx(),
+          signature: dashState.signature || '',
+          time: 'Launch'
+        }];
+      } else {
+        dashState.candles = [];
+        dashState.trades = [];
+      }
+    }
+
+    for (const t of (dashState.trades || [])) {
+      if (t && t.signature) seenTradeSignatures.add(t.signature);
     }
 
     // Populate DOM Elements
@@ -3290,12 +3830,12 @@ document.addEventListener('DOMContentLoaded', () => {
   // 2. Restore connected wallet session
   restoreConnectedWallet();
 
-  // 3. Restore active main view (launchpad vs copy-trade)
+  // 3. Restore copy trade filter, search & dev buy BEFORE switching view
+  restoreCopyTradeState();
+
+  // 4. Restore active main view (launchpad vs copy-trade)
   const savedActiveView = localStorage.getItem(STORAGE_KEYS.ACTIVE_VIEW) || 'launch';
   switchMainView(savedActiveView, true);
-
-  // 4. Restore copy trade filter & search
-  restoreCopyTradeState();
 
   // 5. Restore Deployed Token Dashboard state (if any token was launched/cloned)
   const savedProfile = loadDashState();
@@ -3368,17 +3908,24 @@ document.addEventListener('DOMContentLoaded', () => {
       tpChartPauseBtn.textContent = dashState.isPaused ? 'RESUME' : 'PAUSE';
       tpChartPauseBtn.classList.toggle('paused', dashState.isPaused);
       showToast(dashState.isPaused ? 'Chart stream paused' : 'Chart stream resumed');
+      if (!dashState.isPaused && dashState.mintAddress) {
+        fetchOnChainTrades(dashState.mintAddress);
+        syncRealTokenData(dashState.mintAddress);
+      }
     });
   }
 
-  // Chart Sync / Refresh with DexScreener & Solana
+  // Chart Sync / Refresh with On-Chain Solana Trades & DexScreener
   if (tpChartReplayBtn) {
     tpChartReplayBtn.textContent = 'SYNC';
-    tpChartReplayBtn.title = 'Sync live data from Pump.fun and DexScreener';
+    tpChartReplayBtn.title = 'Sync live trades from Solana & DexScreener';
     tpChartReplayBtn.addEventListener('click', async () => {
-      showToast('🔄 Syncing real-time trades from DexScreener...');
-      await syncRealTokenData(dashState.mintAddress);
-      showToast('✓ Token data synchronized with DexScreener');
+      showToast('🔄 Syncing live on-chain trades & DexScreener...');
+      await Promise.all([
+        fetchOnChainTrades(dashState.mintAddress),
+        syncRealTokenData(dashState.mintAddress)
+      ]);
+      showToast('✓ Live trades & metrics synchronized');
     });
   }
 
@@ -3409,6 +3956,7 @@ document.addEventListener('DOMContentLoaded', () => {
     tpBtnCreateAnother.addEventListener('click', () => {
       if (confirm('Create a new token? Your current token state will be reset for a new deployment.')) {
         stopLiveSim();
+        seenTradeSignatures.clear();
         clearDashState();
         try {
           localStorage.removeItem(STORAGE_KEYS.ACTIVE_MODAL);
@@ -3441,9 +3989,72 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Withdrawal & Creator Rewards Modal
   const tpWithdrawalExplorerLink = document.getElementById('tpWithdrawalExplorerLink');
+  let lastCheckedWalletTokenBalance = null;
+
+  async function fetchWalletTokenBalance(walletPubkey, mintAddress) {
+    if (!walletPubkey || !mintAddress) return null;
+    try {
+      const resp = await postDashboardRpc({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'getTokenAccountsByOwner',
+        params: [
+          walletPubkey,
+          { mint: mintAddress },
+          { encoding: 'jsonParsed', commitment: 'confirmed' }
+        ]
+      });
+      const accounts = Array.isArray(resp?.result?.value) ? resp.result.value : [];
+      let total = 0;
+      for (const acc of accounts) {
+        const info = acc?.account?.data?.parsed?.info?.tokenAmount;
+        if (!info) continue;
+        total += info.uiAmount !== null && info.uiAmount !== undefined
+          ? Number(info.uiAmount) || 0
+          : Number(info.uiAmountString || 0) || 0;
+      }
+      return total;
+    } catch (err) {
+      console.warn('Wallet token balance lookup warning:', err);
+      return null;
+    }
+  }
+
+  async function executePumpPortalWalletTx(payload, awaitingMsg) {
+    const activeProvider = activeWalletProvider || getPhantomProvider() || getSolflareProvider();
+    if (!activeProvider || !activeProvider.signTransaction) {
+      throw new Error('Please connect your Phantom or Solflare browser wallet extension to sign this on-chain transaction.');
+    }
+
+    const ppResp = await fetch('https://pumpportal.fun/api/trade-local', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+
+    if (!ppResp.ok) {
+      const errText = await ppResp.text();
+      throw new Error(errText || `PumpPortal HTTP ${ppResp.status}`);
+    }
+
+    const txBytes = new Uint8Array(await ppResp.arrayBuffer());
+    const transaction = VersionedTransaction.deserialize(txBytes);
+
+    showToast(awaitingMsg);
+    const signedTx = await activeProvider.signTransaction(transaction);
+
+    showToast('🚀 Broadcasting transaction to Solana mainnet...');
+    const txSignature = await broadcastTransaction(signedTx.serialize());
+
+    setTimeout(() => {
+      if (currentUserPublicKey) updateLiveBalance(currentUserPublicKey);
+    }, 2500);
+
+    return txSignature;
+  }
 
   if (tpBtnWithdrawal) {
-    tpBtnWithdrawal.addEventListener('click', () => {
+    tpBtnWithdrawal.addEventListener('click', async () => {
       if (!isConnected || !currentUserPublicKey) {
         showToast('⚠️ Please connect your Phantom or Solflare wallet first to view withdrawal allocation');
         openWalletModal();
@@ -3451,22 +4062,11 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       const devBuySol = dashState.devBuySol || 0;
-      let acquiredTokens = 0;
-      if (devBuySol > 0) {
-        acquiredTokens = Math.round(devBuySol * (1 / 0.000000028));
-      }
-      const feeRewards = (dashState.volumeSol * 0.01).toFixed(4);
+      const feeRewards = ((dashState.volumeSol || 0) * 0.01).toFixed(4);
+      const priceSol = dashState.priceSol > 0 ? dashState.priceSol : 0.000000028;
 
-      if (tpWithdrawalTokens) {
-        tpWithdrawalTokens.textContent = acquiredTokens > 0
-          ? `${acquiredTokens.toLocaleString()} $${dashState.symbol}`
-          : (dashState.devAllocationSold ? `0 $${dashState.symbol} (Liquidated)` : `0 $${dashState.symbol} (No dev buy)`);
-      }
-      if (tpWithdrawalSolReturn) {
-        tpWithdrawalSolReturn.textContent = devBuySol > 0
-          ? (devBuySol < 0.001 ? `${devBuySol.toFixed(6)} SOL` : `${devBuySol.toFixed(4)} SOL`)
-          : (dashState.devAllocationSold ? '0.0000 SOL (Sold)' : '0.0000 SOL');
-      }
+      if (tpWithdrawalTokens) tpWithdrawalTokens.textContent = 'Checking on-chain balance...';
+      if (tpWithdrawalSolReturn) tpWithdrawalSolReturn.textContent = '...';
       if (tpWithdrawalFees) tpWithdrawalFees.textContent = `${feeRewards} SOL`;
       if (tpWithdrawalWallet) {
         tpWithdrawalWallet.textContent = `${currentUserPublicKey.slice(0, 6)}...${currentUserPublicKey.slice(-4)}`;
@@ -3475,16 +4075,41 @@ document.addEventListener('DOMContentLoaded', () => {
       if (tpWithdrawalExplorerLink) {
         tpWithdrawalExplorerLink.href = `https://solscan.io/account/${currentUserPublicKey}#splTransfers`;
       }
-
-      if (tpSellDevAllocationBtn) {
-        tpSellDevAllocationBtn.disabled = devBuySol <= 0;
-      }
-
-      if (tpConfirmWithdrawalBtn) {
-        tpConfirmWithdrawalBtn.disabled = devBuySol <= 0 && parseFloat(feeRewards) <= 0;
-      }
+      if (tpSellDevAllocationBtn) tpSellDevAllocationBtn.disabled = true;
+      if (tpConfirmWithdrawalBtn) tpConfirmWithdrawalBtn.disabled = false;
 
       if (tpWithdrawalModal) tpWithdrawalModal.classList.remove('hidden');
+
+      const onChainBalance = await fetchWalletTokenBalance(currentUserPublicKey, dashState.mintAddress);
+      lastCheckedWalletTokenBalance = onChainBalance;
+
+      let displayTokens = 0;
+      let canSell = false;
+
+      if (onChainBalance !== null) {
+        displayTokens = onChainBalance;
+        canSell = onChainBalance > 0;
+      } else {
+        // RPC lookup failed: fall back to tracked dev buy estimate for UI display
+        displayTokens = devBuySol > 0 ? Math.round(devBuySol * (1 / 0.000000028)) : 0;
+        canSell = devBuySol > 0;
+      }
+
+      const estSolReturn = displayTokens > 0 ? (displayTokens * priceSol) : 0;
+
+      if (tpWithdrawalTokens) {
+        tpWithdrawalTokens.textContent = displayTokens > 0
+          ? `${Math.round(displayTokens).toLocaleString()} $${dashState.symbol}`
+          : (dashState.devAllocationSold ? `0 $${dashState.symbol} (Sold)` : `0 $${dashState.symbol} (None held)`);
+      }
+      if (tpWithdrawalSolReturn) {
+        tpWithdrawalSolReturn.textContent = estSolReturn > 0
+          ? (estSolReturn < 0.001 ? `${estSolReturn.toFixed(6)} SOL` : `${estSolReturn.toFixed(4)} SOL`)
+          : '0.0000 SOL';
+      }
+      if (tpSellDevAllocationBtn) {
+        tpSellDevAllocationBtn.disabled = !canSell;
+      }
     });
   }
 
@@ -3500,150 +4125,108 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  // Option 1: Claim real Pump.fun creator fee rewards to connected wallet
   if (tpConfirmWithdrawalBtn) {
-    tpConfirmWithdrawalBtn.addEventListener('click', () => {
-      if (tpWithdrawalModal) tpWithdrawalModal.classList.add('hidden');
-      if (currentUserPublicKey) {
-        showToast(`✅ Dev allocation & creator rewards confirmed in wallet: ${currentUserPublicKey.slice(0, 6)}...${currentUserPublicKey.slice(-4)}`);
-      }
-    });
-  }
-
-  // Sell / Dump Dev Allocation Handler (Real on-chain sell swap via PumpPortal or simulated fallback)
-  if (tpSellDevAllocationBtn) {
-    tpSellDevAllocationBtn.addEventListener('click', async () => {
-      const devBuySol = dashState.devBuySol || 0;
-      if (devBuySol <= 0) {
-        showToast('⚠️ No dev allocation available to sell.');
-        return;
-      }
-
+    tpConfirmWithdrawalBtn.addEventListener('click', async () => {
       if (!isConnected || !currentUserPublicKey) {
         showToast('⚠️ Please connect your Phantom or Solflare wallet first.');
         openWalletModal();
         return;
       }
 
-      const soldSol = devBuySol;
-      const tokenAmt = Math.round(soldSol * (1 / 0.000000028));
-      const basePrice = 0.000000028;
+      const originalBtnText = tpConfirmWithdrawalBtn.textContent;
+      tpConfirmWithdrawalBtn.disabled = true;
+      tpConfirmWithdrawalBtn.textContent = 'CLAIMING CREATOR FEES...';
 
-      let txSignature = '';
+      try {
+        showToast('📡 Requesting Pump.fun creator fee claim...');
+        const txSignature = await executePumpPortalWalletTx(
+          {
+            publicKey: currentUserPublicKey,
+            action: 'collectCreatorFee',
+            priorityFee: 0.0001
+          },
+          '✍️ Awaiting wallet signature to claim creator fees...'
+        );
+
+        if (tpWithdrawalModal) tpWithdrawalModal.classList.add('hidden');
+        showToast(`✅ Creator fees claimed to wallet! Tx: ${txSignature.slice(0, 8)}...`);
+      } catch (err) {
+        console.warn('Creator fee claim error:', err);
+        const msg = err?.message || 'Unable to claim creator fees';
+        if (msg.includes('User rejected') || msg.includes('Cancelled') || msg.includes('rejected')) {
+          showToast('⚠️ Creator fee claim cancelled in wallet.');
+        } else {
+          showToast(`⚠️ Creator fee claim failed: ${msg}`);
+        }
+      } finally {
+        tpConfirmWithdrawalBtn.disabled = false;
+        tpConfirmWithdrawalBtn.textContent = originalBtnText;
+      }
+    });
+  }
+
+  // Option 2: Real On-Chain Sell Swap (100% of held tokens -> SOL in connected wallet, no fake fallback)
+  if (tpSellDevAllocationBtn) {
+    tpSellDevAllocationBtn.addEventListener('click', async () => {
+      if (!isConnected || !currentUserPublicKey) {
+        showToast('⚠️ Please connect your Phantom or Solflare wallet first.');
+        openWalletModal();
+        return;
+      }
+      if (!dashState.mintAddress) {
+        showToast('⚠️ Missing token mint address.');
+        return;
+      }
+      if (lastCheckedWalletTokenBalance !== null && lastCheckedWalletTokenBalance <= 0) {
+        showToast('⚠️ Your connected wallet holds 0 tokens for this mint.');
+        return;
+      }
+
       tpSellDevAllocationBtn.disabled = true;
       const originalBtnText = tpSellDevAllocationBtn.innerHTML;
-      tpSellDevAllocationBtn.innerHTML = '<span>⏳</span> PREPARING TRANSACTION...';
+      tpSellDevAllocationBtn.innerHTML = '<span>⏳</span> PREPARING SELL SWAP...';
 
-      // 1. Attempt Real On-Chain Pump.fun Sell via PumpPortal if active wallet provider & mint address exist
-      if (activeWalletProvider && dashState.mintAddress) {
-        try {
-          showToast(`📡 Requesting on-chain sell swap for ${dashState.symbol}...`);
-          const sellPayload = {
+      try {
+        showToast(`📡 Requesting on-chain sell swap for $${dashState.symbol}...`);
+        const txSignature = await executePumpPortalWalletTx(
+          {
             publicKey: currentUserPublicKey,
             action: 'sell',
             mint: dashState.mintAddress,
             amount: '100%',
             denominatedInSol: 'false',
-            slippage: 15,
+            slippage: 20,
             priorityFee: 0.0001,
-            pool: 'pump'
-          };
+            pool: 'auto'
+          },
+          `✍️ Awaiting wallet signature to sell $${dashState.symbol} for SOL...`
+        );
 
-          const ppResp = await fetch('https://pumpportal.fun/api/trade-local', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(sellPayload)
-          });
+        dashState.devBuySol = 0;
+        dashState.devAllocationSold = true;
+        lastCheckedWalletTokenBalance = 0;
+        saveDashState();
 
-          if (ppResp.ok) {
-            const txBytes = new Uint8Array(await ppResp.arrayBuffer());
-            const transaction = VersionedTransaction.deserialize(txBytes);
+        if (tpWithdrawalModal) tpWithdrawalModal.classList.add('hidden');
+        showToast(`🎉 Sold on-chain! SOL sent to your wallet. Tx: ${txSignature.slice(0, 8)}...`);
 
-            showToast('✍️ Awaiting wallet signature to sell tokens for SOL...');
-            const signedTx = await activeWalletProvider.signTransaction(transaction);
-
-            showToast('🚀 Broadcasting sell transaction to Solana mainnet...');
-            txSignature = await broadcastTransaction(signedTx.serialize());
-            console.log('[SpectrumMint] Real On-Chain Sell broadcasted:', txSignature);
-
-            // Refresh user's wallet live SOL balance on-chain
-            setTimeout(async () => {
-              await updateLiveBalance(currentUserPublicKey);
-            }, 2500);
-          } else {
-            const errText = await ppResp.text();
-            console.warn('PumpPortal sell response:', ppResp.status, errText);
-          }
-        } catch (err) {
-          console.warn('On-chain sell attempt:', err);
-          // If user explicitly rejected the signature in Phantom/Solflare
-          if (err.message && (err.message.includes('User rejected') || err.message.includes('Cancelled') || err.message.includes('rejected the request'))) {
-            showToast('⚠️ Transaction cancelled by user in wallet.');
-            tpSellDevAllocationBtn.disabled = false;
-            tpSellDevAllocationBtn.innerHTML = originalBtnText;
-            return;
-          }
+        // Pull the real confirmed sell transaction onto the chart & trade ledger
+        setTimeout(() => {
+          fetchOnChainTrades(dashState.mintAddress);
+          syncRealTokenData(dashState.mintAddress);
+        }, 2000);
+      } catch (err) {
+        console.warn('On-chain sell error:', err);
+        const msg = err?.message || 'Sell swap failed';
+        if (msg.includes('User rejected') || msg.includes('Cancelled') || msg.includes('rejected')) {
+          showToast('⚠️ Sell transaction cancelled in wallet.');
+        } else {
+          showToast(`❌ Sell failed: ${msg}`);
         }
-      }
-
-      if (!txSignature) {
-        txSignature = generateShortTx();
-      }
-
-      // 2. Add prominent red sell candlestick (Open = peak, Close = baseline)
-      const prevCandles = dashState.candles || [];
-      const prev = prevCandles.length > 0 ? prevCandles[prevCandles.length - 1] : { c: dashState.priceSol };
-      const openPrice = prev.c;
-      const closePrice = basePrice;
-      const highPrice = openPrice * 1.001;
-      const lowPrice = closePrice * 0.997;
-
-      dashState.candles.push({
-        o: openPrice,
-        h: highPrice,
-        l: lowPrice,
-        c: closePrice,
-        vol: soldSol,
-        ts: Date.now()
-      });
-
-      // 3. Update state metrics: Price & Market Cap drop back down to baseline
-      dashState.priceSol = closePrice;
-      dashState.priceUsd = closePrice * 140;
-      dashState.mcapUsd = 2910;
-      dashState.mcapSol = 28.5;
-      dashState.volumeSol = (dashState.volumeSol || 0) + soldSol;
-      dashState.volumeUsd = dashState.volumeSol * 140;
-
-      // 4. Mark dev allocation as liquidated
-      dashState.devBuySol = 0;
-      dashState.devAllocationSold = true;
-
-      // 5. Prepend SELL transaction to live trade ledger
-      dashState.trades.unshift({
-        type: 'SELL',
-        solAmt: soldSol < 0.001 ? soldSol.toFixed(6) : soldSol.toFixed(4),
-        tokenAmt: tokenAmt,
-        maker: currentUserPublicKey ? `${currentUserPublicKey.slice(0, 4)}...${currentUserPublicKey.slice(-4)}` : 'Dev Allocation',
-        tx: txSignature.length > 16 ? txSignature.slice(0, 8) : txSignature,
-        signature: txSignature.length > 16 ? txSignature : '',
-        time: 'Just now'
-      });
-
-      // 6. Update dashboard UI, trade ledger, and candlestick chart
-      updateMetricsUI();
-      rebuildLedgerDOM();
-      drawCandlestickChart();
-      saveDashState();
-
-      if (tpWithdrawalModal) tpWithdrawalModal.classList.add('hidden');
-      tpSellDevAllocationBtn.disabled = false;
-      tpSellDevAllocationBtn.innerHTML = originalBtnText;
-
-      const solFormatted = soldSol < 0.001 ? soldSol.toFixed(6) : soldSol.toFixed(4);
-      if (txSignature && txSignature.length > 30) {
-        showToast(`🎉 Sold on-chain! +${solFormatted} SOL returned to your wallet. Tx: ${txSignature.slice(0, 8)}...`);
-      } else {
-        showToast(`📉 Dev allocation sold! +${solFormatted} SOL returned. Price dropped to baseline.`);
+      } finally {
+        tpSellDevAllocationBtn.disabled = lastCheckedWalletTokenBalance === 0;
+        tpSellDevAllocationBtn.innerHTML = originalBtnText;
       }
     });
   }
@@ -3676,6 +4259,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 1. Terminate all background polling and timers
     stopLiveSim();
+    seenTradeSignatures.clear();
 
     // 2. Wipe every trace from LocalStorage
     try {

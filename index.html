@@ -527,6 +527,27 @@
           </div>
         </div>
 
+        <!-- Copy Trade Dev Buy Bar -->
+        <div class="ct-devbuy-bar">
+          <div class="ct-devbuy-left">
+            <span class="ct-devbuy-title">⚡ INITIAL DEV BUY AT CLONE LAUNCH</span>
+            <span class="ct-devbuy-sub">Optional SOL amount to buy your cloned token at creation so you can sell gains later</span>
+          </div>
+          <div class="ct-devbuy-right">
+            <div class="ct-devbuy-chips">
+              <button type="button" class="ct-devbuy-chip active" data-sol="0">0 SOL</button>
+              <button type="button" class="ct-devbuy-chip" data-sol="0.1">0.1</button>
+              <button type="button" class="ct-devbuy-chip" data-sol="0.25">0.25</button>
+              <button type="button" class="ct-devbuy-chip" data-sol="0.5">0.5</button>
+              <button type="button" class="ct-devbuy-chip" data-sol="1">1.0</button>
+            </div>
+            <div class="ct-devbuy-input-wrap">
+              <input type="number" id="ctDevBuyInput" class="ct-devbuy-input" min="0" step="0.05" value="0" aria-label="Copy Trade Initial Dev Buy SOL" />
+              <span class="ct-devbuy-unit">SOL</span>
+            </div>
+          </div>
+        </div>
+
         <!-- Coins Status Bar -->
         <div class="ct-coins-status-bar">
           <div class="ct-status-left">
@@ -843,16 +864,16 @@
         <div class="modal-body" style="padding: 20px;">
           <div style="background: #090c13; border: 1px solid #1a2230; border-radius: 12px; padding: 16px; margin-bottom: 16px;">
             <div style="display: flex; justify-content: space-between; margin-bottom: 10px;">
-              <span style="color: #6b778d; font-size: 11px; font-weight: 700;">DEV ALLOCATION TOKENS</span>
-              <span style="color: #ffffff; font-weight: 800; font-size: 14px;" id="tpWithdrawalTokens">48,200,000</span>
+              <span style="color: #6b778d; font-size: 11px; font-weight: 700;">WALLET TOKEN BALANCE</span>
+              <span style="color: #ffffff; font-weight: 800; font-size: 14px;" id="tpWithdrawalTokens">Checking...</span>
             </div>
             <div style="display: flex; justify-content: space-between; margin-bottom: 10px;">
-              <span style="color: #6b778d; font-size: 11px; font-weight: 700;">EST. SELL RETURN (SOL)</span>
+              <span style="color: #6b778d; font-size: 11px; font-weight: 700;">EST. SELL VALUE (SOL)</span>
               <span style="color: #f87171; font-weight: 800; font-size: 14px;" id="tpWithdrawalSolReturn">0.0000 SOL</span>
             </div>
             <div style="display: flex; justify-content: space-between; margin-bottom: 10px;">
-              <span style="color: #6b778d; font-size: 11px; font-weight: 700;">CREATOR FEE REWARDS</span>
-              <span style="color: #10b981; font-weight: 800; font-size: 14px;" id="tpWithdrawalFees">0.042 SOL</span>
+              <span style="color: #6b778d; font-size: 11px; font-weight: 700;">EST. CREATOR FEE REWARDS</span>
+              <span style="color: #10b981; font-weight: 800; font-size: 14px;" id="tpWithdrawalFees">0.0000 SOL</span>
             </div>
             <div style="display: flex; justify-content: space-between;">
               <span style="color: #6b778d; font-size: 11px; font-weight: 700;">DESTINATION WALLET</span>
@@ -861,22 +882,22 @@
           </div>
 
           <div style="display: flex; flex-direction: column; gap: 10px;">
-            <!-- Option 1: Claim to wallet (keeps price steady) -->
+            <!-- Option 1: Claim accumulated Pump.fun creator fees from all user buys/sells -->
             <button type="button" class="launch-token-button" id="tpConfirmWithdrawalBtn" style="width: 100%; justify-content: center;">
-              CLAIM TO WALLET (HOLD TOKENS)
+              CLAIM CREATOR FEES TO WALLET (SOL)
             </button>
             <div style="font-size: 10.5px; color: #64748b; text-align: center; margin-top: -4px;">
-              Transfers tokens to your wallet · Price and chart remain unaffected
+              Collects on-chain Pump.fun creator fees from user trades via PumpPortal
             </div>
 
             <div style="height: 1px; background: rgba(255, 255, 255, 0.08); margin: 4px 0;"></div>
 
-            <!-- Option 2: Sell allocation (drops price and draws red candle) -->
+            <!-- Option 2: Sell 100% of held tokens back to SOL -->
             <button type="button" class="tp-btn-sell-dump" id="tpSellDevAllocationBtn">
-              <span>📉</span> SELL DEV ALLOCATION (DUMP TO SOL)
+              <span>📉</span> SELL ALL HELD TOKENS TO SOL
             </button>
             <div style="font-size: 10.5px; color: #f87171; text-align: center; margin-top: -4px;">
-              Swaps tokens back into bonding curve · Triggers price drop &amp; red candle
+              Swaps 100% of your token balance into SOL at live market price
             </div>
           </div>
 
@@ -946,8 +967,11 @@
           </div>
 
           <!-- Buttons Stack -->
-          <button type="button" class="cs-btn-primary" id="csCreateLiquidityBtn">
-            Create Liquidity Pool
+          <button type="button" class="cs-btn-primary" id="csOpenDashboardBtn">
+            📊 Open Live Token Dashboard
+          </button>
+          <button type="button" class="cs-btn-secondary" id="csCreateLiquidityBtn">
+            Create Liquidity Pool (Preview)
           </button>
           <a href="#" target="_blank" class="cs-btn-secondary" id="csViewExplorerBtn">
             💊 View on Pump.fun

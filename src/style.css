@@ -4386,6 +4386,107 @@ body {
   100% { transform: rotate(360deg); }
 }
 
+/* Copy Trade Initial Dev Buy Bar */
+.ct-devbuy-bar {
+  background: #0d1017;
+  border: 1px solid rgba(59, 130, 246, 0.22);
+  border-radius: 14px;
+  padding: 12px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.ct-devbuy-left {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ct-devbuy-title {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  color: #60a5fa;
+}
+
+.ct-devbuy-sub {
+  font-size: 11.5px;
+  color: #7b8598;
+}
+
+.ct-devbuy-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ct-devbuy-chips {
+  display: flex;
+  align-items: center;
+  background: #08090d;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 10px;
+  padding: 3px;
+  gap: 3px;
+}
+
+.ct-devbuy-chip {
+  background: transparent;
+  border: none;
+  color: #717a8c;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 6px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.ct-devbuy-chip:hover {
+  color: #e2e8f0;
+}
+
+.ct-devbuy-chip.active {
+  background: rgba(16, 185, 129, 0.18);
+  color: #34d399;
+  box-shadow: inset 0 0 0 1px rgba(16, 185, 129, 0.4);
+}
+
+.ct-devbuy-input-wrap {
+  display: flex;
+  align-items: center;
+  background: #08090d;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  padding: 6px 12px;
+  gap: 6px;
+}
+
+.ct-devbuy-input {
+  width: 68px;
+  background: transparent;
+  border: none;
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 700;
+  font-family: inherit;
+}
+
+.ct-devbuy-input:focus {
+  outline: none;
+}
+
+.ct-devbuy-unit {
+  font-size: 11px;
+  font-weight: 800;
+  color: #64748b;
+}
+
 /* Status Bar */
 .ct-coins-status-bar {
   display: flex;
