@@ -2631,6 +2631,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let realDataPollInterval = null;
   let candleInterval = null;
   let tradeInterval = null;
+  let startupRetryTimers = [];
   let tradeWs = null;
   let tradeWsMint = '';
   let wsFetchDebounce = null;
@@ -2737,70 +2738,7 @@ document.addEventListener('DOMContentLoaded', () => {
     localStorage.removeItem(LS_KEY);
   }
 
-  // ---- Candlestick Generation & Rendering Engine ----
-  function generateInitialCandles(baseVal, count = 28) {
-    const candles = [];
-    let cur = baseVal;
-    const now = Date.now();
-    for (let i = count; i >= 0; i--) {
-      const change = (Math.random() - 0.47) * cur * 0.04;
-      const open = cur;
-      cur = Math.max(cur * 0.5, cur + change);
-      const close = cur;
-      const high = Math.max(open, close) * (1 + Math.random() * 0.02);
-      const low = Math.min(open, close) * (1 - Math.random() * 0.02);
-      const vol = (Math.random() * 0.08 + 0.005);
-      candles.push({ o: open, h: high, l: low, c: close, vol, ts: now - i * 4000 });
-    }
-    return candles;
-  }
-
-  // Helper to generate realistic tradingview-style baseline and breakout candles for a dev buy
-  function ensureDevBuySeries(devBuySol) {
-    const baseOpen = 0.000000028;
-    const now = Date.now();
-    const candles = [];
-
-    // 8 baseline candles showing bonding curve initial state before buy
-    for (let i = 8; i >= 1; i--) {
-      const wobble = (Math.sin(i * 1.5) * 0.0005);
-      const o = baseOpen * (1 + wobble);
-      const c = baseOpen * (1 + wobble * 0.85);
-      candles.push({
-        o,
-        h: Math.max(o, c) * 1.0005,
-        l: Math.min(o, c) * 0.9995,
-        c,
-        vol: 0,
-        ts: now - i * 15000
-      });
-    }
-
-    // Dev buy breakout candle
-    const priceDeltaPct = Math.max(0.008, Math.min(0.25, (devBuySol / 30) * 0.95));
-    const open = baseOpen;
-    const close = open * (1 + priceDeltaPct);
-    const high = close * 1.0025;
-    const low = open * 0.999;
-
-    candles.push({
-      o: open,
-      h: high,
-      l: low,
-      c: close,
-      vol: devBuySol,
-      ts: now
-    });
-
-    return {
-      candles,
-      priceSol: close,
-      priceUsd: close * 140,
-      mcapUsd: 2910 * (1 + priceDeltaPct),
-      mcapSol: (2910 * (1 + priceDeltaPct)) / 140
-    };
-  }
-
+  // ---- Candlestick Rendering Engine (Real On-Chain Trades Only) ----
   function drawCandlestickChart() {
     if (!candleCtx || !candleCanvas) return;
 
@@ -3028,48 +2966,6 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function addNewCandleTick(priceDeltaPercent = null) {
-    if (dashState.isPaused) return;
-    const candles = dashState.candles;
-    const prev = candles.length > 0
-      ? candles[candles.length - 1]
-      : { o: dashState.priceSol, h: dashState.priceSol, l: dashState.priceSol, c: dashState.priceSol, vol: 0, ts: Date.now() };
-
-    let change = priceDeltaPercent !== null ? prev.c * priceDeltaPercent : 0;
-    const open = prev.c;
-    const close = Math.max(open * 0.1, open + change);
-    const high = Math.max(open, close) * 1.002;
-    const low = Math.min(open, close) * 0.998;
-    const vol = parseFloat((Math.random() * 0.05 + 0.002).toFixed(6));
-
-    const newCandle = {
-      o: open,
-      h: high,
-      l: low,
-      c: close,
-      vol,
-      ts: Date.now()
-    };
-
-    dashState.candles.push(newCandle);
-    if (dashState.candles.length > 150) {
-      dashState.candles.shift();
-    }
-
-    // Update market metrics
-    dashState.priceSol = close;
-    const solPriceUsd = 140;
-    dashState.priceUsd = close * solPriceUsd;
-    dashState.mcapUsd = 2910 + (close - 0.000000028) * 1e11;
-    dashState.mcapSol = dashState.mcapUsd / solPriceUsd;
-    dashState.volumeSol += vol;
-    dashState.volumeUsd = dashState.volumeSol * solPriceUsd;
-
-    updateMetricsUI();
-    drawCandlestickChart();
-    saveDashState();
-  }
-
   function updateMetricsUI() {
     if (tpMarketPriceSol) tpMarketPriceSol.textContent = `${dashState.priceSol < 0.0001 ? dashState.priceSol.toFixed(8) : dashState.priceSol.toFixed(6)} SOL`;
     if (tpMarketPriceUsd) tpMarketPriceUsd.textContent = `$${dashState.priceUsd < 0.01 ? dashState.priceUsd.toFixed(6) : dashState.priceUsd.toFixed(2)}`;
@@ -3241,6 +3137,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const last = candles.length > 0 ? candles[candles.length - 1] : null;
     const lastBucketTs = last ? Math.floor(last.ts / bucketMs) * bucketMs : null;
 
+    if (!last && candles.length === 0 && !dashState.trades?.some(t => t.priceSol)) {
+      // Seed opening price from Pump.fun baseline if this is the very first trade on a fresh mint
+    }
     if (last && lastBucketTs === bucketTs) {
       last.h = Math.max(last.h, priceSol);
       last.l = Math.min(last.l, priceSol);
@@ -3259,6 +3158,18 @@ document.addEventListener('DOMContentLoaded', () => {
       if (candles.length > 150) {
         candles.shift();
       }
+    }
+  }
+
+  function rebuildCandlesFromTrades() {
+    const tradesWithPrice = [...(dashState.trades || [])]
+      .filter(t => t && t.priceSol > 0 && t.timestamp)
+      .sort((a, b) => a.timestamp - b.timestamp);
+    if (tradesWithPrice.length === 0) return;
+
+    dashState.candles = [];
+    for (const t of tradesWithPrice) {
+      mergeTradeIntoCandles(t.priceSol, t.solAmountNum || parseFloat(t.solAmt) || 0, t.timestamp);
     }
   }
 
@@ -3419,6 +3330,19 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     }
 
+    // 1b. On create + dev buy, bonding curve PDA receives devBuySol (+ ~0.00124 SOL curve rent)
+    if (solAmount <= 0 && isMintCreation) {
+      for (const [owner, d] of deltaByOwner.entries()) {
+        if (owner !== traderOwner && d > 0) {
+          const curveGain = getNativeSolDelta(owner);
+          if (curveGain > 0.003) {
+            solAmount = Math.max(0, curveGain - 0.00124);
+            break;
+          }
+        }
+      }
+    }
+
     // 2. Fallback to trader native SOL + WSOL delta
     if (solAmount <= 0) {
       const traderNative = getNativeSolDelta(traderOwner !== feePayer && !signers.has(traderOwner) ? feePayer : traderOwner);
@@ -3538,7 +3462,9 @@ document.addEventListener('DOMContentLoaded', () => {
         dashState.trades.unshift({
           type: trade.type,
           solAmt: trade.solAmt,
+          solAmountNum: trade.solAmountNum,
           tokenAmt: trade.tokenAmt,
+          priceSol: trade.priceSol,
           maker: trade.maker,
           tx: trade.tx,
           signature: trade.signature,
@@ -3583,34 +3509,7 @@ document.addEventListener('DOMContentLoaded', () => {
     dashState.liquiditySol = 0;
     dashState.liquidityUsd = 0;
 
-    if (dashState.devBuySol > 0 && !dashState.devAllocationSold) {
-      if (!dashState.candles || dashState.candles.length <= 1) {
-        const series = ensureDevBuySeries(dashState.devBuySol);
-        dashState.candles = series.candles;
-        dashState.priceSol = series.priceSol;
-        dashState.priceUsd = series.priceUsd;
-        dashState.mcapUsd = series.mcapUsd;
-        dashState.mcapSol = series.mcapSol;
-      }
-      dashState.volumeSol = dashState.devBuySol;
-      dashState.volumeUsd = dashState.devBuySol * lastSolPriceUsd;
-
-      if (!dashState.trades || dashState.trades.length === 0) {
-        dashState.trades = [{
-          type: 'BUY',
-          solAmt: dashState.devBuySol < 0.001 ? dashState.devBuySol.toFixed(6) : dashState.devBuySol.toFixed(4),
-          tokenAmt: Math.round(dashState.devBuySol * (1 / 0.000000028)),
-          maker: currentUserPublicKey ? `${currentUserPublicKey.slice(0, 4)}...${currentUserPublicKey.slice(-4)}` : 'Dev Allocation',
-          tx: dashState.signature ? dashState.signature.slice(0, 8) : generateShortTx(),
-          signature: dashState.signature || '',
-          time: 'Launch'
-        }];
-      }
-
-      if (tpChartSubLine) {
-        tpChartSubLine.textContent = `${dashState.symbol}/SOL · Live on Pump.fun Bonding Curve · 1 Dev Buy Recorded`;
-      }
-    } else if ((!dashState.trades || dashState.trades.length === 0) && (!dashState.candles || dashState.candles.length === 0)) {
+    if ((!dashState.trades || dashState.trades.length === 0) && (!dashState.candles || dashState.candles.length === 0)) {
       dashState.priceSol = 0.000000028;
       dashState.priceUsd = 0.00000392;
       dashState.mcapUsd = 2910;
@@ -3621,7 +3520,9 @@ document.addEventListener('DOMContentLoaded', () => {
       dashState.trades = [];
 
       if (tpChartSubLine) {
-        tpChartSubLine.textContent = `${dashState.symbol}/SOL · Live on Pump.fun Bonding Curve · 0 Market Trades`;
+        tpChartSubLine.textContent = (dashState.devBuySol > 0 && !dashState.devAllocationSold)
+          ? `${dashState.symbol}/SOL · Syncing on-chain launch trade...`
+          : `${dashState.symbol}/SOL · Live on Pump.fun Bonding Curve · 0 Market Trades`;
       }
     }
   }
@@ -3742,8 +3643,21 @@ document.addEventListener('DOMContentLoaded', () => {
     stopLiveSim();
 
     if (dashState.mintAddress) {
-      fetchOnChainTrades(dashState.mintAddress);
-      startOnChainLogSocket(dashState.mintAddress);
+      const targetMint = dashState.mintAddress;
+      fetchOnChainTrades(targetMint);
+      startOnChainLogSocket(targetMint);
+
+      // Quick follow-up checks in case the just-deployed tx is still confirming
+      startupRetryTimers.push(setTimeout(() => {
+        if (!dashState.isPaused && dashState.mintAddress === targetMint) {
+          fetchOnChainTrades(targetMint);
+        }
+      }, 2500));
+      startupRetryTimers.push(setTimeout(() => {
+        if (!dashState.isPaused && dashState.mintAddress === targetMint) {
+          fetchOnChainTrades(targetMint);
+        }
+      }, 6000));
 
       realDataPollInterval = setInterval(() => {
         if (!dashState.isPaused) {
@@ -3755,6 +3669,9 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function stopLiveSim() {
+    while (startupRetryTimers.length > 0) {
+      clearTimeout(startupRetryTimers.pop());
+    }
     if (candleInterval) {
       clearInterval(candleInterval);
       candleInterval = null;
@@ -3783,8 +3700,7 @@ document.addEventListener('DOMContentLoaded', () => {
     stopLiveSim();
 
     const isReopeningSameState = deployData === dashState;
-    const isNewMint = deployData.mintAddress && deployData.mintAddress !== dashState.mintAddress;
-    if (isNewMint) {
+    if (!isReopeningSameState) {
       seenTradeSignatures.clear();
     }
 
@@ -3801,38 +3717,22 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (!isReopeningSameState) {
-      // Default to real Pump.fun initial metrics
+      // Start clean with zero simulated candles; real candles load from Solana RPC
       dashState.priceSol = 0.000000028;
       dashState.priceUsd = 0.00000392;
       dashState.mcapUsd = 2910;
       dashState.mcapSol = 28.5;
-      dashState.volumeSol = dashState.devBuySol || 0;
-      dashState.volumeUsd = (dashState.devBuySol || 0) * lastSolPriceUsd;
+      dashState.volumeSol = 0;
+      dashState.volumeUsd = 0;
       dashState.liquidityUsd = 0;
       dashState.devAllocationSold = false;
-
-      const baseOpen = 0.000000028;
-      if (dashState.devBuySol > 0) {
-        const devSeries = ensureDevBuySeries(dashState.devBuySol);
-        dashState.priceSol = devSeries.priceSol;
-        dashState.priceUsd = devSeries.priceUsd;
-        dashState.mcapUsd = devSeries.mcapUsd;
-        dashState.mcapSol = devSeries.mcapSol;
-        dashState.candles = devSeries.candles;
-
-        dashState.trades = [{
-          type: 'BUY',
-          solAmt: dashState.devBuySol < 0.001 ? dashState.devBuySol.toFixed(6) : dashState.devBuySol.toFixed(4),
-          tokenAmt: Math.round(dashState.devBuySol * (1 / baseOpen)),
-          maker: currentUserPublicKey ? `${currentUserPublicKey.slice(0, 4)}...${currentUserPublicKey.slice(-4)}` : 'Dev Allocation',
-          tx: dashState.signature ? dashState.signature.slice(0, 8) : generateShortTx(),
-          signature: dashState.signature || '',
-          time: 'Launch'
-        }];
-      } else {
-        dashState.candles = [];
-        dashState.trades = [];
-      }
+      dashState.candles = [];
+      dashState.trades = [];
+    } else if (dashState.candles.length > 0 && !dashState.trades.some(t => t && t.priceSol)) {
+      // Purge any legacy simulated baseline candles from previous localStorage versions
+      dashState.candles = [];
+      dashState.trades = [];
+      seenTradeSignatures.clear();
     }
 
     for (const t of (dashState.trades || [])) {
@@ -3917,23 +3817,10 @@ document.addEventListener('DOMContentLoaded', () => {
   const savedProfile = loadDashState();
   if (savedProfile && savedProfile.mintAddress) {
     Object.assign(dashState, savedProfile);
-    if (dashState.devBuySol > 0 && (!dashState.candles || dashState.candles.length <= 1)) {
-      const devSeries = ensureDevBuySeries(dashState.devBuySol);
-      dashState.candles = devSeries.candles;
-      dashState.priceSol = devSeries.priceSol;
-      dashState.priceUsd = devSeries.priceUsd;
-      dashState.mcapUsd = devSeries.mcapUsd;
-      dashState.mcapSol = devSeries.mcapSol;
-      if (!dashState.trades || dashState.trades.length === 0) {
-        dashState.trades = [{
-          type: 'BUY',
-          solAmt: dashState.devBuySol < 0.001 ? dashState.devBuySol.toFixed(6) : dashState.devBuySol.toFixed(4),
-          tokenAmt: Math.round(dashState.devBuySol * (1 / 0.000000028)),
-          maker: currentUserPublicKey ? `${currentUserPublicKey.slice(0, 4)}...${currentUserPublicKey.slice(-4)}` : 'Dev Allocation',
-          tx: dashState.signature ? dashState.signature.slice(0, 8) : generateShortTx(),
-          time: 'Launch'
-        }];
-      }
+    if (!dashState.trades || !dashState.trades.some(t => t && t.priceSol)) {
+      // Ensure no legacy simulated baseline candles remain; real trades will populate via RPC
+      dashState.candles = [];
+      dashState.trades = [];
     }
     if (navTokenDashboardBtn) {
       navTokenDashboardBtn.classList.remove('hidden');
@@ -4011,6 +3898,7 @@ document.addEventListener('DOMContentLoaded', () => {
       document.querySelectorAll('.tp-pill-btn[data-tf]').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
       dashState.timeframe = btn.dataset.tf;
+      rebuildCandlesFromTrades();
       drawCandlestickChart();
       saveDashState();
     });
