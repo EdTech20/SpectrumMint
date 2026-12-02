@@ -153,12 +153,40 @@ document.addEventListener('DOMContentLoaded', () => {
   const pinataJwtInput = document.getElementById('pinataJwtInput');
   const customMetadataUriInput = document.getElementById('customMetadataUriInput');
 
-  // Default verified Pinata JWT (supports Vercel env: VITE_PINATA_JWT)
-  const DEFAULT_PINATA_JWT = (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_PINATA_JWT) ? import.meta.env.VITE_PINATA_JWT : 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySW5mb3JtYXRpb24iOnsiaWQiOiI0ODQ4ZWVlNS0yNTQ1LTQwNjUtOWFlOS0zNDQyMmI3YzhhZGQiLCJlbWFpbCI6ImVkb3JkaWNrc29uMThAZ21haWwuY29tIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsInBpbl9wb2xpY3kiOnsicmVnaW9ucyI6W3siZGVzaXJlZFJlcGxpY2F0aW9uQ291bnQiOjEsImlkIjoiRlJBMSJ9LHsiZGVzaXJlZFJlcGxpY2F0aW9uQ291bnQiOjEsImlkIjoiTllDMSJ9XSwidmVyc2lvbiI6MX0sIm1mYV9lbmFibGVkIjpmYWxzZSwic3RhdHVzIjoiQUNUSVZFIn0sImF1dGhlbnRpY2F0aW9uVHlwZSI6InNjb3BlZEtleSIsInNjb3BlZEtleUtleSI6IjM3MjA1NWMyOTQ3OGVhYjgyNTAxIiwic2NvcGVkS2V5U2VjcmV0IjoiOWVhYTc5NDExZjkwMjJmNTIxNGMzNzQwNzFmMzMzZWU0MDhhZjc4M2ZkYTA4MjBiZGE2ZWE5YmUwZmIwZTM4MyIsImV4cCI6MTgyNDE0NTY2OH0.HuXCekM6VQ-7UfzKeAWtKrlcPbIx9uKAXUI20rAr5TE';
+  // Default verified Pinata JWT (validates env/saved JWT so a corrupted Vercel env doesn't break uploads)
+  const FALLBACK_PINATA_JWT = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySW5mb3JtYXRpb24iOnsiaWQiOiI0ODQ4ZWVlNS0yNTQ1LTQwNjUtOWFlOS0zNDQyMmI3YzhhZGQiLCJlbWFpbCI6ImVkb3JkaWNrc29uMThAZ21haWwuY29tIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsInBpbl9wb2xpY3kiOnsicmVnaW9ucyI6W3siZGVzaXJlZFJlcGxpY2F0aW9uQ291bnQiOjEsImlkIjoiRlJBMSJ9LHsiZGVzaXJlZFJlcGxpY2F0aW9uQ291bnQiOjEsImlkIjoiTllDMSJ9XSwidmVyc2lvbiI6MX0sIm1mYV9lbmFibGVkIjpmYWxzZSwic3RhdHVzIjoiQUNUSVZFIn0sImF1dGhlbnRpY2F0aW9uVHlwZSI6InNjb3BlZEtleSIsInNjb3BlZEtleUtleSI6IjM3MjA1NWMyOTQ3OGVhYjgyNTAxIiwic2NvcGVkS2V5U2VjcmV0IjoiOWVhYTc5NDExZjkwMjJmNTIxNGMzNzQwNzFmMzMzZWU0MDhhZjc4M2ZkYTA4MjBiZGE2ZWE5YmUwZmIwZTM4MyIsImV4cCI6MTgyNDE0NTY2OH0.HuXCekM6VQ-7UfzKeAWtKrlcPbIx9uKAXUI20rAr5TE';
 
-  // Load saved IPFS config with default fallback
-  const savedPinataJwt = localStorage.getItem('spectrum_pinata_jwt') || DEFAULT_PINATA_JWT;
+  function isValidPinataJwt(token) {
+    try {
+      const clean = String(token || '').trim().replace(/^["']|["']$/g, '');
+      const parts = clean.split('.');
+      if (parts.length !== 3 || !parts[1]) return false;
+      const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+      const parsed = JSON.parse(atob(padded));
+      return Boolean(parsed && typeof parsed === 'object');
+    } catch (e) {
+      return false;
+    }
+  }
+
+  const envPinataJwt = (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_PINATA_JWT)
+    ? String(import.meta.env.VITE_PINATA_JWT).trim()
+    : '';
+  const DEFAULT_PINATA_JWT = isValidPinataJwt(envPinataJwt) ? envPinataJwt : FALLBACK_PINATA_JWT;
+
+  // Load saved IPFS config with validation & default fallback
+  const rawSavedJwt = localStorage.getItem('spectrum_pinata_jwt');
+  if (rawSavedJwt && !isValidPinataJwt(rawSavedJwt)) {
+    try { localStorage.removeItem('spectrum_pinata_jwt'); } catch (e) {}
+  }
+  const savedPinataJwt = (rawSavedJwt && isValidPinataJwt(rawSavedJwt)) ? rawSavedJwt : DEFAULT_PINATA_JWT;
   if (pinataJwtInput) pinataJwtInput.value = savedPinataJwt;
+
+  function getActivePinataJwt() {
+    const inputVal = pinataJwtInput ? pinataJwtInput.value.trim() : '';
+    return isValidPinataJwt(inputVal) ? inputVal : DEFAULT_PINATA_JWT;
+  }
 
   const savedCustomMetadataUri = localStorage.getItem('spectrum_custom_metadata_uri') || '';
   if (customMetadataUriInput && savedCustomMetadataUri) customMetadataUriInput.value = savedCustomMetadataUri;
@@ -184,7 +212,15 @@ document.addEventListener('DOMContentLoaded', () => {
     btnSaveIpfs.addEventListener('click', () => {
       const jwtVal = pinataJwtInput ? pinataJwtInput.value.trim() : '';
       const uriVal = customMetadataUriInput ? customMetadataUriInput.value.trim() : '';
-      if (jwtVal) localStorage.setItem('spectrum_pinata_jwt', jwtVal);
+      if (jwtVal) {
+        if (!isValidPinataJwt(jwtVal)) {
+          showToast('⚠️ Invalid Pinata JWT format (corrupted payload). Using verified default instead.');
+          if (pinataJwtInput) pinataJwtInput.value = DEFAULT_PINATA_JWT;
+          localStorage.removeItem('spectrum_pinata_jwt');
+        } else {
+          localStorage.setItem('spectrum_pinata_jwt', jwtVal);
+        }
+      }
       if (uriVal) localStorage.setItem('spectrum_custom_metadata_uri', uriVal);
       closeIpfsModal();
       showToast('✓ IPFS storage settings saved');
@@ -1188,7 +1224,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // If metadataUri is missing or not a valid URL, pin to IPFS via Pinata
         if (!metadataUri || !metadataUri.startsWith('http')) {
           showToast('📄 Pinning metadata to IPFS via Pinata...');
-          const pinataJwt = (pinataJwtInput ? pinataJwtInput.value.trim() : '') || DEFAULT_PINATA_JWT;
+          const pinataJwt = getActivePinataJwt();
           const imageUrl = activeCloneDeploy.imageSrc || 'https://pump.fun/logo.png';
 
           metadataUri = await pinMetadataToPinata(
@@ -2245,7 +2281,7 @@ document.addEventListener('DOMContentLoaded', () => {
       showToast('📦 Preparing token metadata & IPFS assets...');
 
       let metadataUri = customMetadataUriInput ? customMetadataUriInput.value.trim() : '';
-      const pinataJwt = (pinataJwtInput ? pinataJwtInput.value.trim() : '') || DEFAULT_PINATA_JWT;
+      const pinataJwt = getActivePinataJwt();
 
       if (!metadataUri && !pinataJwt) {
         launchModalOverlay.classList.add('hidden');
