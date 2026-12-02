@@ -1348,7 +1348,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (errMsg.includes('User rejected') || errMsg.includes('rejected')) {
           showToast('⚠️ Transaction signature was rejected in wallet');
         } else if (errMsg.includes('Insufficient SOL') || errMsg.includes('insufficient') || errMsg.includes('0x1')) {
-          showToast('⚠️ Insufficient SOL in wallet (~0.005 SOL needed for rent & network fee)');
+          const devBuy = activeCloneDeploy?.devBuySol || 0;
+          const approxNeed = (0.025 + devBuy).toFixed(3);
+          showToast(`⚠️ Insufficient SOL in wallet (~${approxNeed} SOL needed for Solana rent, fees${devBuy > 0 ? ' + dev buy' : ''})`);
         } else {
           showToast(`❌ Deploy failed: ${errMsg}`);
         }
@@ -2197,7 +2199,7 @@ document.addEventListener('DOMContentLoaded', () => {
             errMsg.includes('insufficient') ||
             errMsg.includes('0x1')
           ) {
-            throw new Error('Insufficient SOL in wallet. Your wallet needs ~0.008 SOL ($1.20) to cover Solana rent & network fees.');
+            throw new Error('Insufficient SOL in wallet. Creating a Pump.fun token needs ~0.02–0.025 SOL for Solana account rent & fees (plus any Dev Buy SOL).');
           }
           throw new Error(`${errMsg}${logs}`);
         }
@@ -4149,7 +4151,9 @@ document.addEventListener('DOMContentLoaded', () => {
       if (tpWithdrawalExplorerLink) {
         tpWithdrawalExplorerLink.href = `https://solscan.io/account/${currentUserPublicKey}#splTransfers`;
       }
-      if (tpSellDevAllocationBtn) tpSellDevAllocationBtn.disabled = true;
+      if (tpSellDevAllocationBtn) {
+        tpSellDevAllocationBtn.disabled = !(devBuySol > 0 && !dashState.devAllocationSold);
+      }
       if (tpConfirmWithdrawalBtn) tpConfirmWithdrawalBtn.disabled = false;
 
       if (tpWithdrawalModal) tpWithdrawalModal.classList.remove('hidden');
@@ -4159,21 +4163,25 @@ document.addEventListener('DOMContentLoaded', () => {
 
       let displayTokens = 0;
       let canSell = false;
+      const hasPendingDevBuy = devBuySol > 0 && !dashState.devAllocationSold;
 
-      if (onChainBalance !== null) {
+      if (onChainBalance !== null && onChainBalance > 0) {
         displayTokens = onChainBalance;
-        canSell = onChainBalance > 0;
+        canSell = true;
+      } else if (hasPendingDevBuy) {
+        // Confirmation lag or RPC fallback: keep sell enabled for the dev buy
+        displayTokens = Math.round(devBuySol * (1 / 0.000000028));
+        canSell = true;
       } else {
-        // RPC lookup failed: fall back to tracked dev buy estimate for UI display
-        displayTokens = devBuySol > 0 ? Math.round(devBuySol * (1 / 0.000000028)) : 0;
-        canSell = devBuySol > 0;
+        displayTokens = 0;
+        canSell = false;
       }
 
       const estSolReturn = displayTokens > 0 ? (displayTokens * priceSol) : 0;
 
       if (tpWithdrawalTokens) {
         tpWithdrawalTokens.textContent = displayTokens > 0
-          ? `${Math.round(displayTokens).toLocaleString()} $${dashState.symbol}`
+          ? `${onChainBalance === 0 && hasPendingDevBuy ? '~' : ''}${Math.round(displayTokens).toLocaleString()} $${dashState.symbol}`
           : (dashState.devAllocationSold ? `0 $${dashState.symbol} (Sold)` : `0 $${dashState.symbol} (None held)`);
       }
       if (tpWithdrawalSolReturn) {
@@ -4252,7 +4260,8 @@ document.addEventListener('DOMContentLoaded', () => {
         showToast('⚠️ Missing token mint address.');
         return;
       }
-      if (lastCheckedWalletTokenBalance !== null && lastCheckedWalletTokenBalance <= 0) {
+      const hasPendingDevBuy = (dashState.devBuySol || 0) > 0 && !dashState.devAllocationSold;
+      if (lastCheckedWalletTokenBalance !== null && lastCheckedWalletTokenBalance <= 0 && !hasPendingDevBuy) {
         showToast('⚠️ Your connected wallet holds 0 tokens for this mint.');
         return;
       }
@@ -4299,7 +4308,8 @@ document.addEventListener('DOMContentLoaded', () => {
           showToast(`❌ Sell failed: ${msg}`);
         }
       } finally {
-        tpSellDevAllocationBtn.disabled = lastCheckedWalletTokenBalance === 0;
+        const stillHasDevBuy = (dashState.devBuySol || 0) > 0 && !dashState.devAllocationSold;
+        tpSellDevAllocationBtn.disabled = dashState.devAllocationSold || (lastCheckedWalletTokenBalance === 0 && !stillHasDevBuy);
         tpSellDevAllocationBtn.innerHTML = originalBtnText;
       }
     });
