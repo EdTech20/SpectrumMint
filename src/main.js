@@ -245,6 +245,79 @@ document.addEventListener('DOMContentLoaded', () => {
     return clean;
   }
 
+  function sanitizeMetadataString(val) {
+    if (val === null || val === undefined) return '';
+    let s = String(val)
+      .replace(/[\r\n\t]+/g, ' ')
+      .replace(/[\u0000-\u001F\u007F]/g, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    if (typeof s.toWellFormed === 'function') {
+      s = s.toWellFormed();
+    } else {
+      s = s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/g, '')
+           .replace(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '');
+    }
+    return s;
+  }
+
+  async function pinMetadataToPinata(rawPayload, labelName, rawJwt) {
+    const jwt = String(rawJwt || '').trim().replace(/^["']|["']$/g, '');
+    const cleanPayload = {
+      name: sanitizeMetadataString(rawPayload.name) || 'Solana Token',
+      symbol: sanitizeMetadataString(rawPayload.symbol) || 'TOKEN',
+      description: sanitizeMetadataString(rawPayload.description) || 'Launched on Solana.',
+      image: sanitizeMetadataString(rawPayload.image) || 'https://pump.fun/logo.png',
+      showName: true,
+      createdOn: 'https://pump.fun',
+      ...(sanitizeMetadataString(rawPayload.twitter) ? { twitter: sanitizeMetadataString(rawPayload.twitter) } : {}),
+      ...(sanitizeMetadataString(rawPayload.telegram) ? { telegram: sanitizeMetadataString(rawPayload.telegram) } : {}),
+      ...(sanitizeMetadataString(rawPayload.website) ? { website: sanitizeMetadataString(rawPayload.website) } : {})
+    };
+    const cleanLabel = sanitizeMetadataString(labelName || `${cleanPayload.symbol}-metadata`).slice(0, 64) || 'token-metadata';
+
+    // Primary: Pinata pinJSONToIPFS
+    const jsonRes = await fetch('https://api.pinata.cloud/pinning/pinJSONToIPFS', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${jwt}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        pinataContent: cleanPayload,
+        pinataMetadata: { name: cleanLabel }
+      })
+    });
+
+    if (jsonRes.ok) {
+      const jsonData = await jsonRes.json();
+      return `https://gateway.pinata.cloud/ipfs/${jsonData.IpfsHash}`;
+    }
+
+    const firstErr = await jsonRes.text().catch(() => `HTTP ${jsonRes.status}`);
+    console.warn('Pinata pinJSONToIPFS fallback to pinFileToIPFS:', jsonRes.status, firstErr);
+
+    // Fallback: Pinata pinFileToIPFS with a raw JSON Blob (bypasses pinJSONToIPFS parser quirks)
+    const jsonBlob = new Blob([JSON.stringify(cleanPayload)], { type: 'application/json' });
+    const formData = new FormData();
+    formData.append('file', jsonBlob, `${cleanLabel}.json`);
+    formData.append('pinataMetadata', JSON.stringify({ name: cleanLabel }));
+
+    const fileRes = await fetch('https://api.pinata.cloud/pinning/pinFileToIPFS', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${jwt}` },
+      body: formData
+    });
+
+    if (!fileRes.ok) {
+      const fileErr = await fileRes.text().catch(() => `HTTP ${fileRes.status}`);
+      throw new Error(`Pinata metadata upload failed (${fileRes.status}): ${fileErr}`);
+    }
+
+    const fileData = await fileRes.json();
+    return `https://gateway.pinata.cloud/ipfs/${fileData.IpfsHash}`;
+  }
+
   // ==========================================================================
   // UNIFIED LOCALSTORAGE PERSISTENCE ENGINE
   // Saves & restores entire app state so user never loses work on page refresh.
@@ -1118,36 +1191,19 @@ document.addEventListener('DOMContentLoaded', () => {
           const pinataJwt = (pinataJwtInput ? pinataJwtInput.value.trim() : '') || DEFAULT_PINATA_JWT;
           const imageUrl = activeCloneDeploy.imageSrc || 'https://pump.fun/logo.png';
 
-          const metadataPayload = {
-            name: activeCloneDeploy.name,
-            symbol: activeCloneDeploy.symbol,
-            description: activeCloneDeploy.description,
-            image: imageUrl,
-            showName: true,
-            createdOn: 'https://pump.fun',
-            ...(activeCloneDeploy.twitter ? { twitter: activeCloneDeploy.twitter } : {}),
-            ...(activeCloneDeploy.telegram ? { telegram: activeCloneDeploy.telegram } : {}),
-            ...(activeCloneDeploy.website ? { website: activeCloneDeploy.website } : {})
-          };
-
-          const jsonRes = await fetch('https://api.pinata.cloud/pinning/pinJSONToIPFS', {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${pinataJwt}`,
-              'Content-Type': 'application/json'
+          metadataUri = await pinMetadataToPinata(
+            {
+              name: activeCloneDeploy.name,
+              symbol: activeCloneDeploy.symbol,
+              description: activeCloneDeploy.description,
+              image: imageUrl,
+              twitter: activeCloneDeploy.twitter,
+              telegram: activeCloneDeploy.telegram,
+              website: activeCloneDeploy.website
             },
-            body: JSON.stringify({
-              pinataContent: metadataPayload,
-              pinataMetadata: { name: `${activeCloneDeploy.symbol}-metadata` }
-            })
-          });
-
-          if (!jsonRes.ok) {
-            const errText = await jsonRes.text();
-            throw new Error(`Pinata metadata upload failed (${jsonRes.status}): ${errText}`);
-          }
-          const jsonData = await jsonRes.json();
-          metadataUri = `https://gateway.pinata.cloud/ipfs/${jsonData.IpfsHash}`;
+            `${activeCloneDeploy.symbol}-metadata`,
+            pinataJwt
+          );
         }
 
         // 2. Generate real mint keypair
@@ -2248,37 +2304,19 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // Upload metadata JSON to Pinata IPFS
         showToast('📄 Pinning metadata JSON to IPFS...');
-        const metadataPayload = {
-          name: tokenName,
-          symbol: tokenSymbol,
-          description: tokenDesc,
-          image: imageUrl,
-          showName: true,
-          createdOn: 'https://pump.fun',
-          ...(twitterVal ? { twitter: twitterVal } : {}),
-          ...(telegramVal ? { telegram: telegramVal } : {}),
-          ...(websiteVal ? { website: websiteVal } : {})
-        };
-
-        const jsonRes = await fetch('https://api.pinata.cloud/pinning/pinJSONToIPFS', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${pinataJwt}`,
-            'Content-Type': 'application/json'
+        metadataUri = await pinMetadataToPinata(
+          {
+            name: tokenName,
+            symbol: tokenSymbol,
+            description: tokenDesc,
+            image: imageUrl,
+            twitter: twitterVal,
+            telegram: telegramVal,
+            website: websiteVal
           },
-          body: JSON.stringify({
-            pinataContent: metadataPayload,
-            pinataMetadata: { name: `${tokenSymbol}-metadata` }
-          })
-        });
-
-        if (!jsonRes.ok) {
-          const errText = await jsonRes.text();
-          throw new Error(`Pinata metadata upload failed: ${jsonRes.status} ${errText}`);
-        }
-
-        const jsonData = await jsonRes.json();
-        metadataUri = `https://gateway.pinata.cloud/ipfs/${jsonData.IpfsHash}`;
+          `${tokenSymbol}-metadata`,
+          pinataJwt
+        );
       }
 
       completeStep(steps[0]);
